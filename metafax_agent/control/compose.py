@@ -63,6 +63,8 @@ def validate_directive(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
         raise ConfigError("the task directive is empty")
+    if any((ord(ch) < 32 and ch not in "\t\n\r") or ord(ch) == 127 for ch in text):
+        raise ConfigError("the task directive contains unsupported control characters")
     if len(text) > MAX_DIRECTIVE:
         raise ConfigError(f"the task directive is longer than {MAX_DIRECTIVE} characters")
     return text

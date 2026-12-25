@@ -105,6 +105,30 @@ class ProjectStore:
             self._write(folder, meta)
             return meta
 
+    def reconcile(self, meta: dict[str, Any]) -> dict[str, Any]:
+        """Derive authoritative run fields from sealed state.db when idle so unsealed project_meta.json cannot spoof UI values."""
+        project_id = meta.get("project_id", "")
+        if meta.get("status") in ACTIVE or not PROJECT_ID_RE.match(project_id):
+            return meta
+        db_path = self.root / project_id / "workspace" / STATE_DB_NAME
+        if not db_path.is_file():
+            return meta
+        try:
+            with StateDB(db_path, read_only=True) as db:
+                record = db.get_metadata("outcome")
+                spent = db.billing_total_usd()
+        except (sqlite3.DatabaseError, ValueError, KeyError, TypeError):
+            return {**meta, "integrity": "TAMPERED"}
+        if not record:
+            return meta
+        return {
+            **meta,
+            "status": record["verdict"],
+            "exit_code": record["exit_code"],
+            "cycles": record["cycles"],
+            "settled_usd": spent,
+        }
+
     def list(self, *, include_trashed: bool = False) -> list[dict[str, Any]]:
         roots = [(self.root, False)] + ([(self.trash_root, True)] if include_trashed else [])
         out = []
@@ -118,6 +142,8 @@ class ProjectStore:
                     meta = json.loads((folder / META_NAME).read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
+                if not trashed:
+                    meta = self.reconcile(meta)
                 out.append({**meta, "trashed": trashed, "group": verdict_group(meta["status"])})
         return sorted(out, key=lambda m: -m["created_at"])
 

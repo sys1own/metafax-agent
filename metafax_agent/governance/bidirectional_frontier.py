@@ -117,7 +117,7 @@ class Evaluator:
         hit = self.cache.get(key)
         if hit is None:
             self.calls += 1
-            process = verify_process(ir, self.packs)
+            process = verify_process(ir, self.packs, process_t_max_k=self.lock.process_t_max_k)
             physics = evaluate_physics(ir, self.lock, self.packs)
             parts = distance_breakdown(ir, self.lock, self.packs, process, physics)
             total = min(sum(parts.values()), 1.0)

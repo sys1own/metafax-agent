@@ -38,6 +38,10 @@ def _counterexample_still_fails(mep: dict[str, Any], ir: MetaIR, lock: InitLock,
         return False
     target = next(t for t in lock.targets if t.name == mep["property"])
     at = float(mep["at"])
+    if lock.band_lo is not None:
+        lo, hi = lock.band_lo, lock.band_hi if lock.band_hi is not None else lock.band_lo
+        if not (lo - 1e-9 <= at <= hi + 1e-9):
+            return False
     build, nu = (acoustic_stack, 1.0) if ir.physics_domain == "ACOUSTIC" else (optical_stack, 1.0 / at)
     stack = build(ir, lock, packs, at)
     offsets = [float(v) for v in str(mep["offsets_nm"]).split(",")]
@@ -55,11 +59,11 @@ def rule_matches(mep: dict[str, Any], ir: MetaIR, lock: InitLock, packs: DataPac
         return mep["signature"] == design_signature(ir)
     if kind in ("thermal", "chemistry"):
         return any(c.kind == kind and c.operator_id == mep["operator"] and c.material == mep["material_below"]
-                   for c in find_conflicts(ir, packs))
+                   for c in find_conflicts(ir, packs, process_t_max_k=lock.process_t_max_k))
     if kind in ("feature", "overhang", "tolerance") and "operator" in mep:
         return any(c.kind == kind and c.operator_id == mep["operator"]
                    and (c.required >= mep["required"] if kind == "overhang" else c.required <= mep["required"])
-                   for c in find_conflicts(ir, packs))
+                   for c in find_conflicts(ir, packs, process_t_max_k=lock.process_t_max_k))
     if kind == "tolerance" and "offsets_nm" in mep:
         return _counterexample_still_fails(mep, ir, lock, packs)
     if kind in ("bound", "regime"):

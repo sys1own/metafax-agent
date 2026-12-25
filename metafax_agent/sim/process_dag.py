@@ -56,7 +56,7 @@ class ProcessReport:
     step_count: int
 
 
-def find_conflicts(ir: MetaIR, packs: DataPacks) -> list[Conflict]:
+def find_conflicts(ir: MetaIR, packs: DataPacks, process_t_max_k: float | None = None) -> list[Conflict]:
     """Walk the ordered process; every step is checked against what already exists on the wafer."""
     present: list[tuple[str, str, str]] = [("substrate", material_id(ir.substrate), "EXISTING")]
     for i, lay in reversed(list(enumerate(ir.layers))):
@@ -69,6 +69,9 @@ def find_conflicts(ir: MetaIR, packs: DataPacks) -> list[Conflict]:
             ceiling = packs.t_ceiling(material)
             if op.t_process_k > ceiling:
                 out.append(Conflict("thermal", step.step_id, op.operator_id, element, material, op.t_process_k, ceiling))
+        if process_t_max_k is not None and op.t_process_k > process_t_max_k:
+            out.append(Conflict("thermal", step.step_id, op.operator_id, "process_t_max", "INIT_LOCK_T_MAX",
+                                op.t_process_k, process_t_max_k))
         for etchant in op.etchants:
             attacked = packs.etch_attacks.get(etchant, set())
             for idx, (element, material, role) in enumerate(present):
@@ -116,8 +119,12 @@ def _certificate(ir: MetaIR, conflicts: list[Conflict], iis: list[str], mus: lis
     common = {"family_id": ir.family_id, "causal_scope": "LOCAL_REPAIRABLE",
               "minimal_conflict_ids": tuple(sorted({c.step_id, c.element_id}))}
     if c.kind == "thermal":
-        brief = (f"Step {c.step_id} ({c.operator_id}) needs {c.required:.0f} K but {c.material} already on the part "
-                 f"survives only {c.achievable:.0f} K (deficit {c.required - c.achievable:.0f} K).")
+        if c.element_id == "process_t_max":
+            brief = (f"Step {c.step_id} ({c.operator_id}) needs {c.required:.0f} K but the locked process temperature "
+                     f"ceiling is {c.achievable:.0f} K (deficit {c.required - c.achievable:.0f} K).")
+        else:
+            brief = (f"Step {c.step_id} ({c.operator_id}) needs {c.required:.0f} K but {c.material} already on the part "
+                     f"survives only {c.achievable:.0f} K (deficit {c.required - c.achievable:.0f} K).")
         return ThermalBudgetConflictIIS(
             **common, iis_constraints=tuple(iis), mus_constraints=tuple(mus), hot_operator=c.operator_id,
             limited_material=c.material, t_required_k=c.required, t_ceiling_k=c.achievable,
@@ -157,8 +164,8 @@ def _solve(variables: list[dict], constraints: list[dict]) -> tuple[list[str], l
     return _SOLVER_CACHE[key]
 
 
-def verify_process(ir: MetaIR, packs: DataPacks) -> ProcessReport:
-    conflicts = find_conflicts(ir, packs)
+def verify_process(ir: MetaIR, packs: DataPacks, process_t_max_k: float | None = None) -> ProcessReport:
+    conflicts = find_conflicts(ir, packs, process_t_max_k=process_t_max_k)
     t_peak = max((packs.operator(s.operator_id).t_process_k for s in ir.process), default=300.0)
     if not conflicts:
         return ProcessReport("FEASIBLE", (), (), (), None, t_peak, len(ir.process))

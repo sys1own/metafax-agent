@@ -44,8 +44,8 @@
     if (renderer) return renderer;
     renderer = new window.marked.Renderer();
     renderer.html = (html) => escapeHtml(typeof html === "string" ? html : html.text);
-    renderer.image = (_href, _title, text) => escapeHtml(text || "");
-    renderer.link = (_href, _title, text) => text;
+    renderer.image = (token, _title, text) => escapeHtml(typeof token === "object" && token !== null ? (token.text || "") : (text || ""));
+    renderer.link = (token, _title, text) => escapeHtml(typeof token === "object" && token !== null ? (token.text || token.href || "") : (text || ""));
     return renderer;
   }
   // \( \), \[ \] and $$ $$ outside code; a single $ stays a dollar sign because the reports quote USD.

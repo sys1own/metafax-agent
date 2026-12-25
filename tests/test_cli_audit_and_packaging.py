@@ -193,6 +193,10 @@ def test_non_editable_wheel_install_runs_from_outside_the_tree(tmp_path):
     venv = base / "venv_wheel"
     assert run(sys.executable, "-m", "venv", "--system-site-packages", str(venv)).returncode == 0
     python = str(venv / "bin" / "python")
+    if sys.prefix != sys.base_prefix:
+        import sysconfig
+        wheel_site = run(python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))").stdout.strip()
+        (Path(wheel_site) / "_parent_venv_deps.pth").write_text(sysconfig.get_path("purelib") + "\n", encoding="utf-8")
     built = run(python, "-m", "pip", "wheel", "--no-deps", "-w", str(base / "dist"), str(source))
     assert built.returncode == 0, built.stderr[-3000:]
     wheel = next((base / "dist").glob("metafax_agent-*.whl"))

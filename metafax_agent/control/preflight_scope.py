@@ -31,6 +31,9 @@ _SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 _MATERIALS = ("TiO2", "SiO2", "Al2O3", "Si3N4", "MgF2")
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def _refuse(code: str, reason: str) -> None:
     raise PreflightRefusalError(code, reason)
 
@@ -38,6 +41,8 @@ def _refuse(code: str, reason: str) -> None:
 def screen_scope(text: str) -> None:
     if not text.strip():
         raise ConfigError("the directive is empty")
+    if _CONTROL_CHARS.search(text):
+        raise ConfigError("the directive contains unsupported control characters")
     lowered = text.lower()
     if m := re.search(_HARMFUL, lowered):
         _refuse("REFUSED_UNSUITABLE", f"'{m.group(0)}' is outside the civilian metamaterial scope")
@@ -61,28 +66,36 @@ def _fraction(value: str, percent: str | None) -> float:
 
 def _targets(text: str) -> list[PropertyTarget]:
     out: list[PropertyTarget] = []
+    used_spans: list[tuple[int, int]] = []
 
-    def add(name: str, comparator: str, value: float) -> None:
+    def add(name: str, comparator: str, value: float, span: tuple[int, int] | None = None) -> None:
+        if span is not None and any(a < span[1] and span[0] < b for a, b in used_spans):
+            return
         if not any(t.name == name for t in out):
             out.append(PropertyTarget(name=name, comparator=comparator, threshold=value))
+            if span is not None:
+                used_spans.append(span)
 
     probability = {
-        "reflectance": r"(?:reflectance|reflectivity|\bR(?:\([^)]*\))?)",
-        "transmittance": r"(?:transmittance|transmission|\bT(?:\([^)]*\))?)",
-        "absorption": r"(?:absorption|absorptance|absorption coefficient|\bA(?:\([^)]*\))?|\balpha)",
+        "reflectance": r"(?:reflectance|reflectivity|\bR(?:\([^)]*\))?(?!\w))",
+        "transmittance": r"(?:transmittance|transmission|\bT(?:\([^)]*\))?(?!\w))",
+        "absorption": r"(?:absorption|absorptance|absorption coefficient|\bA(?:\([^)]*\))?(?!\w)|\balpha\b)",
     }
     for name, label in probability.items():
-        if m := re.search(rf"{label}[^.;≥≤<>=]{{0,40}}?{_GE} ?{_NUM} ?(%)?(?![\d.]* ?(?:K|GPa|nm|um|Hz))", text):
-            add(name, ">=", _fraction(m.group(1), m.group(2)))
+        for m in re.finditer(rf"{label}[^.;≥≤<>=]{{0,40}}?{_GE} ?{_NUM} ?(%)?(?![\d.]* ?(?:K|GPa|nm|um|Hz))", text):
+            span = (m.start(1), m.end(1))
+            if not any(a < span[1] and span[0] < b for a, b in used_spans):
+                add(name, ">=", _fraction(m.group(1), m.group(2)), span)
+                break
     modulus = (r"(?:E\*|E_eff|\bE\b|effective (?:young'?s )?(?:elastic )?modulus(?: E\*)?|effective stiffness(?: E\*)?|"
                r"(?:isotropic )?(?:young'?s )?modulus|stiffness)")
     if m := re.search(rf"{modulus}[^.;≥≤<>=]{{0,60}}?{_GE} ?{_NUM} ?(GPa|E_?s\b|\*? ?E_?s\b|of (?:the )?solid|times)", text, re.I):
-        add("e_star_gpa" if m.group(2).lower() == "gpa" else "e_star_rel", ">=", float(m.group(1)))
+        add("e_star_gpa" if m.group(2).lower() == "gpa" else "e_star_rel", ">=", float(m.group(1)), (m.start(1), m.end(1)))
     if m := re.search(rf"(?:k_par|k_parallel|k∥|in-plane (?:thermal )?conductivity)[^.;≥≤<>=]{{0,30}}?{_GE} ?{_NUM}", text, re.I):
-        add("k_par", ">=", float(m.group(1)))
+        add("k_par", ">=", float(m.group(1)), (m.start(1), m.end(1)))
     if m := re.search(rf"(?:k_perp|k⊥|through-plane (?:thermal )?conductivity|cross-plane (?:thermal )?conductivity)"
                       rf"[^.;≥≤<>=]{{0,30}}?{_LE} ?{_NUM}", text, re.I):
-        add("k_perp", "<=", float(m.group(1)))
+        add("k_perp", "<=", float(m.group(1)), (m.start(1), m.end(1)))
     return out
 
 
@@ -221,6 +234,11 @@ def preflight(directive: str) -> InitLock:
     for t in lock.targets:
         if t.name in ("reflectance", "transmittance", "absorption") and t.comparator == ">=" and t.threshold > 1:
             _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")
+    ge_probs = {t.name: t.threshold for t in lock.targets
+                if t.name in ("reflectance", "transmittance", "absorption") and t.comparator == ">="}
+    if len(ge_probs) >= 2 and sum(ge_probs.values()) > 1.0 + 1e-12:
+        joined = " + ".join(f"{k} >= {v:g}" for k, v in sorted(ge_probs.items()))
+        _refuse("REFUSED_IMPOSSIBLE", f"{joined} exceeds 1 for a passive structure")
     for value in (lock.relative_density, lock.relative_density_max):
         if value is not None and not 0 < value < 1:
             _refuse("REFUSED_IMPOSSIBLE", f"relative density {value} is outside (0, 1)")

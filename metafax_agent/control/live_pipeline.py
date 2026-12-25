@@ -413,9 +413,16 @@ class SearchEngine:
                 branch.depth += 1
                 self.rollover_pending = True
             elif route == "PATH_B":
-                zero = "INCONCLUSIVE"
-                self.note = "the enclosure was inconclusive for that edit; no constraint was recorded"
-                branch.stale_probes += 1
+                if ev.distance < branch.distance - 1e-12:
+                    branch.ir, branch.distance, branch.breakdown = candidate, ev.distance, ev.breakdown
+                    branch.tol_margin, branch.stale_probes = ev.physics.tol_margin_rel, 0
+                    branch.depth += 1
+                    self.note = ("process/gap improved but the physics enclosure is still inconclusive; "
+                                 "tighten margin or tune parameters")
+                else:
+                    zero = "INCONCLUSIVE"
+                    self.note = "the enclosure was inconclusive for that edit; no constraint was recorded"
+                    branch.stale_probes += 1
             else:
                 for cert in (ev.physics.certificate, ev.process.certificate):
                     volume = self._refute(candidate, cert, False)
@@ -475,7 +482,12 @@ class SearchEngine:
                                            pending=pending)
                 record = self.verify_end_to_end(best)
                 if record is None:
-                    best.status = "EXHAUSTED"
+                    if best.visits == 0 and best.stale_probes < modes.STALE_PROBES_LIMIT:
+                        best.status = "ACTIVE_BRIDGE"
+                        best.distance = max(best.distance, 0.05)
+                        best.stale_probes += 1
+                    else:
+                        best.status = "EXHAUSTED"
                     continue
                 pareto = self._pareto()
                 verdict = "PARETO_CONVERGED_CERTIFIED" if len(pareto) >= 3 else "GOAL_ACHIEVED_CERTIFIED"
@@ -500,6 +512,7 @@ class SearchEngine:
                 ranked = [f for f in ranked if f in matched] or ranked
             family = ranked[0]
             self.cycle += 1
+            self.telemetry(family_id=family)
             request = self._request(family)
             try:
                 response = self.provider.propose(request)
@@ -512,6 +525,11 @@ class SearchEngine:
                 self.checkpoint()
                 return self.finish("BUDGET_EXHAUSTED_CHECKPOINTED", note=str(exc))
             except ProviderError as exc:
+                if exc.code == "PROVIDER_CANCELLED":
+                    self.cycle -= 1
+                    verdict = OPERATOR_VERDICTS.get(self.control() or "STOP", "STOPPED_BY_OPERATOR")
+                    self.checkpoint()
+                    return self.finish(verdict, note="stopped mid-stream; resume continues from here")
                 failures += 1
                 self.say(f"cycle {self.cycle}: {exc}")
                 self.cycle_log.append({"cycle": self.cycle, "mode": mode, "family_id": family, "proposal": None,
@@ -557,6 +575,7 @@ def run_pipeline(
     approve_assumptions: bool = False, packs_dir: str | Path | None = None, max_cycles: int = DEFAULT_MAX_CYCLES,
     progress: Progress | None = None, provider_info: dict[str, Any] | None = None, on_event: EventSink | None = None,
     control: Control | None = None, approved_priors: list[str] | None = None,
+    inherited_refutations: list[dict[str, Any]] | None = None,
 ) -> RunOutcome:
     lock = preflight(directive)  # refusals happen before anything is created
     merkle = verify_frozen_core()
@@ -567,7 +586,7 @@ def run_pipeline(
     root.mkdir(parents=True, exist_ok=True)
     with _exclusive(root):
         return _start(directive, root, lock, merkle, packs, budget_usd, provider_factory, approve_assumptions, packs_dir,
-                      max_cycles, progress, provider_info, on_event, control, approved_priors)
+                      max_cycles, progress, provider_info, on_event, control, approved_priors, inherited_refutations)
 
 
 @contextmanager
@@ -584,6 +603,7 @@ def _start(
     provider_factory: ProviderFactory, approve_assumptions: bool, packs_dir: str | Path | None, max_cycles: int,
     progress: Progress | None, provider_info: dict[str, Any] | None, on_event: EventSink | None,
     control: Control | None, approved_priors: list[str] | None,
+    inherited_refutations: list[dict[str, Any]] | None = None,
 ) -> RunOutcome:
     if (root / STATE_DB_NAME).exists():  # re-checked under the lock
         raise ConfigError(f"{root} already holds a run; use `metafax resume` or a new workspace")
@@ -600,6 +620,13 @@ def _start(
         db.set_metadata("budget", {"cap_usd": budget_usd, "settled_usd": 0.0})
         engine = SearchEngine(lock, packs, db, budget, provider_factory(budget, packs), max_cycles=max_cycles,
                               progress=progress, on_event=on_event, control=control, approved_priors=approved_priors)
+        for item in inherited_refutations or ():
+            try:
+                cert = load_certificate(item["certificate"])
+                if cert.causal_scope != "GLOBAL_IRREDUCIBLE":
+                    engine.ledger.add(cert, item.get("operators", ()), item.get("params", {}))
+            except Exception:
+                continue
         engine.approved = approve_assumptions
         return _drive(engine)
 

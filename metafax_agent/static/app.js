@@ -328,7 +328,10 @@
       setParent(null);
       await loadProjects();
       await openProject(out.project_id);
-      if (out.applied_fields.length) commandOutput([`Fields added to the contract: ${out.applied_fields.join("; ")}`]);
+      const notes = [];
+      if (out.applied_fields && out.applied_fields.length) notes.push(`Fields added to the contract: ${out.applied_fields.join("; ")}`);
+      if (out.warnings && out.warnings.length) notes.push(...out.warnings.map((w) => `Warning: ${w}`));
+      if (notes.length) commandOutput(notes);
     } catch (err) {
       showMessage(err instanceof ApiError && err.status === 422 ? `${describe(err)} (${F.formatUsd(0)} spent)` : describe(err));
       expandComposer(true);
@@ -556,6 +559,7 @@
   }
   async function approveRun() {
     await api("POST", `/api/v1/runs/${state.runId}/approve`, { assumptions_digest: $("approve-run-btn").getAttribute("data-digest") });
+    await loadProjects();
     await openProject(state.project.project_id);
   }
   async function resumeRun() {
@@ -564,6 +568,7 @@
       return;
     }
     await api("POST", `/api/v1/runs/${state.runId}/resume`, { budget_cap_usd: $("budget").value === "" ? null : Number($("budget").value) });
+    await loadProjects();
     await openProject(state.project.project_id);
   }
 
@@ -809,9 +814,39 @@
     $("command-output").hidden = !lines.length;
     $("command-output").textContent = lines.join("\n");
   }
+  function parseProbeArgs(args) {
+    const req = { settings: {}, operators: [] };
+    for (const tok of args) {
+      const eq = tok.indexOf("=");
+      if (eq <= 0 || eq === tok.length - 1) return { error: `Invalid /probe argument '${tok}': use name=value (e.g. n_pairs=6, tol_abs_nm=5, band=1400-1700).` };
+      const key = tok.slice(0, eq);
+      const val = tok.slice(eq + 1);
+      if (key === "band") {
+        const m = val.match(/^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/);
+        if (!m) return { error: `Invalid /probe band '${val}': use lo-hi (e.g. band=1400-1700).` };
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo <= 0 || lo > hi) return { error: `Invalid /probe band '${val}': lo must be positive and <= hi.` };
+        req.band = [lo, hi];
+      } else if (key === "operator") {
+        req.operators.push(val);
+      } else {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return { error: `Invalid /probe argument '${tok}': '${val}' is not a finite number.` };
+        if (key === "tol_abs_nm" || key === "tol_rel") req[key] = num;
+        else req.settings[key] = num;
+      }
+    }
+    if (!req.operators.length) delete req.operators;
+    return { request: req };
+  }
+
   async function runCommand(raw) {
-    const name = raw.trim().replace(/^\//, "").toLowerCase();
-    if (!name) { commandOutput([]); return; }
+    const cleaned = raw.trim().replace(/^\//, "");
+    if (!cleaned) { commandOutput([]); return; }
+    const tokens = cleaned.split(/\s+/);
+    const name = tokens[0].toLowerCase();
+    const args = tokens.slice(1);
     if (!COMMANDS.includes(name)) { commandOutput([`Unknown command /${name}. Available: ${COMMANDS.map((c) => `/${c}`).join("  ")}`]); return; }
     if (name === "log") {
       setLogOpen(true);
@@ -830,6 +865,18 @@
     } else if (name === "export") {
       commandOutput(["Choose a download under Audit & Export."]);
       await openTab("audit");
+    } else if (name === "probe" && args.length) {
+      const parsed = parseProbeArgs(args);
+      if (parsed.error) { commandOutput([parsed.error]); return; }
+      await openTab("pareto");
+      const result = await api("POST", `/api/v1/projects/${state.project.project_id}/probe`, parsed.request);
+      if (state.probe && state.probe.id === state.project.project_id) { state.probe.request = parsed.request; showProbe(result); }
+      const lines = [
+        `/probe ${args.join(" ")}: ${result.certifies ? "CERTIFIES" : "DOES NOT CERTIFY"} (${result.domain_status}, 0 tokens)`,
+        ...result.results.map((r) => `${r.name}: nominal ${F.formatMetric(r.nominal)}, bound ${r.certified_bound === null ? "—" : F.formatMetric(r.certified_bound)} (${r.comparator} ${F.formatExact(r.threshold)})`),
+      ];
+      if (result.outside && result.outside.length) lines.push(`Outside certified domain: ${result.outside.join("; ")}`);
+      commandOutput(lines);
     } else {
       commandOutput([]);
       await openTab(name === "probe" ? "pareto" : name);

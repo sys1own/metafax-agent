@@ -74,7 +74,9 @@ def layer_activity(ir: MetaIR, lock: InitLock, packs: DataPacks, samples: int = 
                     off[j + 1] = -sign * step_nm
                 moved = replace(st, layers=tuple(replace(x, d=x.d + o) for x, o in zip(st.layers, off)))
                 vals.append(tmm.oracle_rt(moved, 1 / lam))
-            column.append((vals[0][0] - vals[1][0]) / (2 * step_nm))
+            r_avg = 0.5 * (vals[0][0] + vals[1][0])
+            scale = max(min(r_avg, 1.0 - r_avg), 1e-6)
+            column.append((vals[0][0] - vals[1][0]) / (2 * step_nm * scale))
         names.append(f"layer_{j}_{lay.material}")
         columns.append(column)
     jtj = [[sum(x * y for x, y in zip(c1, c2)) for c2 in columns] for c1 in columns]
@@ -139,11 +141,12 @@ def evaluate_gates(
     activity = layer_activity(ir, lock, packs)
     achieved = physics.results[0].nominal if physics.results else 0.0
     optical_gain = lock.physics_domain == "OPTICAL" and lock.targets[0].name == "reflectance"
+    h_scale = 1e9 if ir.physics_domain == "ACOUSTIC" else 1.0
     context = {
         # Phi_lock: thresholds, band, tolerance box and temperature ceiling are exactly the locked ones
         "lock_mu_min": 0.0, "ver_mu_min": 0.0 if thresholds == locked else -1.0,
         "lock_prod_min": lock.tol_abs_nm,
-        "ver_prod_min": min((x.h for st, _ in physics.stacks for x in st.layers if x.h > 0), default=lock.tol_abs_nm),
+        "ver_prod_min": min((x.h * h_scale for st, _ in physics.stacks for x in st.layers if x.h > 0), default=lock.tol_abs_nm),
         "lock_feed_max": lock.process_t_max_k or 1e9, "ver_feed_max": process.t_peak_k if lock.process_t_max_k else 1e9,
         "polytope_nonempty": bool(ir.process) and bool(ir.layers or ir.lattice or ir.laminate),
         "is_tautology": all(t.comparator == ">=" and t.threshold <= 0 for t in lock.targets),

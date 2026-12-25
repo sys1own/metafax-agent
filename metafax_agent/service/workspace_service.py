@@ -6,8 +6,10 @@ import re
 from typing import Any
 
 from metafax_agent.control.compose import compose, normalize_fields, validate_directive
-from metafax_agent.docs_writer.synthesis_dossier import DOSSIER_NAME
+from metafax_agent.control.preflight_scope import screen_scope
+from metafax_agent.docs_writer.synthesis_dossier import DOSSIER_NAME, STATE_DB_NAME
 from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
+from metafax_agent.schemas.metair import InitLock
 from metafax_agent.service.config import ServerConfig
 from metafax_agent.service.errors import ServiceError
 from metafax_agent.service.evidence import Evidence
@@ -17,6 +19,7 @@ from metafax_agent.service.probe_service import ProbeService
 from metafax_agent.service.project_service import RESUMABLE, ProjectStore, verdict_group
 from metafax_agent.service.run_manager import RunManager
 from metafax_agent.service.sse_v2 import EventBroker
+from metafax_agent.storage.state_db import StateDB
 
 _TAG = re.compile(r"@project:([A-Za-z0-9-]+)")
 MAX_STEPS = 300
@@ -43,6 +46,7 @@ class WorkspaceService:
     # ------------------------------------------------------------------ projects
     def create_project(self, payload: dict[str, Any]) -> dict[str, Any]:
         directive = validate_directive(payload.get("directive"))
+        screen_scope(directive)
         parent = payload.get("parent_id") or None
         if parent:
             self.store.read(parent)
@@ -50,7 +54,7 @@ class WorkspaceService:
                                  fields=normalize_fields(payload.get("fields")), parent_id=parent)
 
     def project(self, project_id: str) -> dict[str, Any]:
-        meta = self.store.read(project_id)
+        meta = self.store.reconcile(self.store.read(project_id))
         run_ids = [r["run_id"] for r in meta["runs"]]
         steps = [{"run_id": e.run_id, "id": e.event_id, "type": e.event_type, **e.data}
                  for run_id in run_ids for e in self.broker.replay_since(run_id) if e.event_type == "step_log"]
@@ -66,7 +70,7 @@ class WorkspaceService:
 
     def summary(self, project_id: str) -> dict[str, Any]:
         """The zero-token answer to Ask: what the ledger already says."""
-        meta = self.store.read(project_id)
+        meta = self.store.reconcile(self.store.read(project_id))
         record, _ = self.store.outcome(project_id)
         lines = [f"Status: {meta['status']}; {meta['cycles']} probe cycle(s); ${meta['settled_usd']:.4f} settled."]
         if record:
@@ -76,6 +80,37 @@ class WorkspaceService:
             lines += [f"{c['cert_kind']}: {c['causal_brief']}" for c in record["certificates"][:4]]
             lines.append(f"{len(record['assumptions'])} empirical assumptions are on the ledger.")
         return {"project_id": project_id, "tokens_used": 0, "lines": lines}
+
+    def _inherit_parent(self, parent_id: str, child_lock: InitLock) -> tuple[list[dict[str, Any]], list[str]]:
+        """Compare child lock to parent's sealed INIT_LOCK and collect compatible parent MEPs."""
+        warnings: list[str] = []
+        if not self.store.has_state(parent_id):
+            return [], warnings
+        try:
+            with StateDB(self.store.workspace(parent_id) / STATE_DB_NAME, read_only=True) as db:
+                run = db.get_metadata("run")
+                refutations = [r["payload"] for r in db.list_refutations()]
+        except Exception:
+            return [], warnings
+        if not run or not run.get("init_lock"):
+            return [], warnings
+        parent_lock = InitLock.model_validate(run["init_lock"])
+        if parent_lock.physics_domain != child_lock.physics_domain:
+            warnings.append(
+                f"Parent @project:{parent_id} is {parent_lock.physics_domain}, but this directive is "
+                f"{child_lock.physics_domain}; parent refutations were not inherited.")
+            return [], warnings
+        if parent_lock.substrate != child_lock.substrate:
+            warnings.append(
+                f"Directive changes substrate from parent's {parent_lock.substrate} to {child_lock.substrate}.")
+        parent_targets = {t.name for t in parent_lock.targets}
+        child_targets = {t.name for t in child_lock.targets}
+        if parent_targets != child_targets:
+            warnings.append(
+                f"Directive targets {sorted(child_targets)} differ from parent's {sorted(parent_targets)}.")
+        compatible = [item for item in refutations
+                      if item.get("certificate", {}).get("causal_scope") != "GLOBAL_IRREDUCIBLE"]
+        return compatible, warnings
 
     # ------------------------------------------------------------------ runs
     def preflight_check(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -116,10 +151,13 @@ class WorkspaceService:
             if project_id:
                 self.store.update(project_id, status=exc.code, exit_code=int(exc.exit_code), note=exc.reason)
             raise
+        inherited, warnings = self._inherit_parent(str(parent), composed.lock) if parent else ([], [])
         if meta is None:
             meta = self.store.create(name=str(payload.get("name") or ""), directive=directive, fields=fields,
                                      parent_id=parent, status="QUEUED")
         project_id = meta["project_id"]
         self.store.update(project_id, directive=directive, fields=fields, domain=composed.lock.physics_domain)
-        out = self.runs.start(project_id, composed.directive, budget_usd=budget, approved_priors=approved)
-        return {**out, "applied_fields": list(composed.applied), "budget_cap_usd": budget}
+        out = self.runs.start(project_id, composed.directive, budget_usd=budget, approved_priors=approved,
+                              inherited_refutations=inherited)
+        return {**out, "applied_fields": list(composed.applied), "budget_cap_usd": budget,
+                "warnings": warnings, "inherited_refutations": len(inherited)}

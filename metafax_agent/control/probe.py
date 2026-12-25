@@ -6,6 +6,7 @@ covers; anything outside it is reported as OUT_OF_CERTIFIED_DOMAIN and is eviden
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from metafax_agent.data_packs.loader import DataPacks
@@ -161,21 +162,25 @@ def probe_design(
     changes: dict[str, Any] = {}
     for key, value, limit in (("tol_abs_nm", tol_abs_nm, lock.tol_abs_nm), ("tol_rel", tol_rel, lock.tol_rel)):
         if value is not None:
-            if value < 0:
-                raise ConfigError("a tolerance cannot be negative")
+            if not math.isfinite(value) or value < 0:
+                raise ConfigError(f"{key} must be a non-negative finite number")
             changes[key] = value
             if value > limit + 1e-12:
                 outside.append(f"{key} = {value:g} exceeds the certified {limit:g}")
     if band is not None:
         lo, hi = band
-        if lock.band_lo is None or not 0 < lo <= hi:
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lock.band_lo is None or not 0 < lo <= hi:
             raise ConfigError("this design takes no band, or the band is not ordered")
         changes.update(band_lo=lo, band_hi=hi)
         if lo < lock.band_lo - 1e-9 or hi > (lock.band_hi or lock.band_lo) + 1e-9:
             outside.append(f"band {lo:g}-{hi:g} {lock.band_unit} leaves the certified "
                            f"{lock.band_lo:g}-{lock.band_hi or lock.band_lo:g}")
-    probe_lock = InitLock.model_validate({**lock.model_dump(), **changes})
-    process, physics = verify_process(ir, packs), evaluate_physics(ir, probe_lock, packs)
+    try:
+        probe_lock = InitLock.model_validate({**lock.model_dump(), **changes})
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    process = verify_process(ir, packs, process_t_max_k=probe_lock.process_t_max_k)
+    physics = evaluate_physics(ir, probe_lock, packs)
     out: dict[str, Any] = {
         "certifies": process.status == "FEASIBLE" and physics.status == "CERTIFIED",
         "domain_status": "OUT_OF_CERTIFIED_DOMAIN" if outside else "IN_CERTIFIED_DOMAIN",

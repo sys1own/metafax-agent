@@ -124,9 +124,11 @@ class RunManager:
             thread.start()
         return {"run_id": run_id, "project_id": project_id, "status": "RUNNING"}
 
-    def start(self, project_id: str, directive: str, *, budget_usd: float, approved_priors: list[str] | None) -> dict[str, Any]:
+    def start(self, project_id: str, directive: str, *, budget_usd: float, approved_priors: list[str] | None,
+              inherited_refutations: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         self.store.update(project_id, cap_usd=budget_usd, approved_priors=approved_priors)
-        return self._launch(project_id, "run", directive=directive, budget_usd=budget_usd, approved_priors=approved_priors)
+        return self._launch(project_id, "run", directive=directive, budget_usd=budget_usd,
+                            approved_priors=approved_priors, inherited_refutations=inherited_refutations)
 
     def resume(self, run_id: str, budget_usd: Any = None) -> dict[str, Any]:
         project_id = self.project_of(run_id)
@@ -159,7 +161,7 @@ class RunManager:
             raise ServiceError(409, "RUN_NOT_RUNNING", "there is no running worker to signal")
         self._signals[run_id] = kind
         self.broker.publish(run_id, "step_log", {
-            "stage": "CONTROL", "mark": "info", "text": f"{kind.lower()} requested; it takes effect between cycles"})
+            "stage": "CONTROL", "mark": "info", "text": f"{kind.lower()} requested; stopping cooperatively"})
         return {"run_id": run_id, "requested": kind}
 
     def wait(self, run_id: str, timeout: float = 120.0) -> None:
@@ -181,7 +183,8 @@ class RunManager:
         return text[:400]
 
     def _work(self, run_id: str, project_id: str, kind: str, *, directive: str = "", budget_usd: float | None = None,
-              approved_priors: list[str] | None = None, approve: bool = False) -> None:
+              approved_priors: list[str] | None = None, approve: bool = False,
+              inherited_refutations: list[dict[str, Any]] | None = None) -> None:
         workspace = self.store.workspace(project_id)
 
         def say(line: str) -> None:
@@ -194,12 +197,13 @@ class RunManager:
                 self.store.update(project_id, telemetry=data, cycles=data["cycle"], settled_usd=data["spent_usd"])
 
         common = {"progress": say, "on_event": on_event, "control": lambda: self._signals.get(run_id)}
-        factory = self.config.provider_factory(say)
+        factory = self.config.provider_factory(say, should_cancel=lambda: self._signals.get(run_id) == "STOP")
         try:
             if kind == "run":
                 outcome = run_pipeline(
                     directive, workspace, budget_usd=budget_usd or 0.0, provider_factory=factory,
                     packs_dir=self.config.packs_dir, approved_priors=approved_priors,
+                    inherited_refutations=inherited_refutations,
                     provider_info={"name": self.config.provider, "pricing": self.config.pricing}, **common)
             else:
                 outcome = resume_pipeline(

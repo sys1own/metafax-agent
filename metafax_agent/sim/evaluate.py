@@ -199,14 +199,15 @@ def _optical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
             target.name, target.comparator, target.threshold, status, nominal, bound, first,
             max(c.depth_used for c in certs), 1 / sample_nu))
         stacks.append((st, sample_nu))
-        value = worst.ce_value
+        value = worst.ce_value if math.isfinite(worst.ce_value) else nominal
         sens_out = tuple(
             DirectionalSensitivity(
                 parameter_symbol=f"d_layer_{i}_{ir.layers[i].material}", current_value=lay.thickness_nm,
                 required_threshold=target.threshold, unit="nm",
                 signed_deficit=sign * (value - target.threshold),
-                local_gradient=(worst.sens[i] / st.layers[i].h) if st.layers[i].h else 0.0)
-            for i, lay in sorted(enumerate(ir.layers), key=lambda p: -abs(worst.sens[p[0]]))[:3]
+                local_gradient=(worst.sens[i] / st.layers[i].h)
+                if st.layers[i].h and math.isfinite(worst.sens[i]) else 0.0)
+            for i, lay in sorted(enumerate(ir.layers), key=lambda p: -(abs(worst.sens[p[0]]) if math.isfinite(worst.sens[p[0]]) else 0.0))[:3]
         )
         if status == "REFUTED" and certificate is None:
             offsets = {f"layer_{i}": round(o, 6) for i, o in enumerate(worst.ce_offsets) if o}
@@ -284,7 +285,7 @@ def _acoustic(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
                 property_name=target.name, threshold=target.threshold, counterexample_value=worst.ce_value,
                 at_wavelength=freqs[idx], counterexample_offsets={},
                 causal_brief=f"absorption is {worst.ce_value:.3f} at {freqs[idx]:.0f} Hz; required {target.comparator} {target.threshold:g}.",
-                mep=tolerance_mep(ir, target, list(worst.ce_offsets), 1 / worst.ce_nu))
+                mep=tolerance_mep(ir, target, list(worst.ce_offsets), freqs[idx]))
     status = "REFUTED" if "REFUTED" in statuses else "INCONCLUSIVE" if "INCONCLUSIVE" in statuses else "CERTIFIED"
     return PhysicsReport(status, tuple(results), certificate, sens, ("FREQUENCY_GRID_SAMPLED",), tuple(stacks))
 

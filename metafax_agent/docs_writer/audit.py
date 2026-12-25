@@ -80,7 +80,7 @@ def _audit(root: Path, packs_dir: str | Path | None) -> dict[str, Any]:
     parity_delta = None
     if record["certified"]:  # re-derive the verdict, do not just trust the stored one
         ir = MetaIR.model_validate(record["certified"]["ir"])
-        process, physics = verify_process(ir, packs), evaluate_physics(ir, lock, packs)
+        process, physics = verify_process(ir, packs, process_t_max_k=lock.process_t_max_k), evaluate_physics(ir, lock, packs)
         _check(process.status == "FEASIBLE" and physics.status == "CERTIFIED", "the certified design no longer verifies")
         parity_delta = run_parity(design_points=physics.stacks).max_delta
     else:

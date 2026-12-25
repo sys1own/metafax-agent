@@ -35,6 +35,8 @@ Metafax-Agent answers both, and keeps them separate from the thing that proposes
 
 Out-of-scope requests are refused by a deterministic preflight before any workspace is created or any money is spent (exit code 5).
 
+**Sealed data-pack coverage.** The bundled data packs currently seal reference families for four domains: Optical / Photonic (4 families: 1st- and 3rd-order Bragg, air-gap Al mirror, antireflection), Mechanical Lattice (3 families: pyramidal, gyroid TPMS, octet truss), Acoustic / Phononic (2 families: labyrinthine channel and gyroid porous absorbers), and Thermal (1 family: Copper/PDMS laminate). Passive RF / THz has no sealed reference data pack yet and is shown as disabled in the workspace until sealed RF/THz dispersion and process packs are added.
+
 **Conditional feasibility.** A certified verdict means that the design satisfies the stated targets under the analytical closures named in its dossier, the stated tolerance box, and a list of empirical priors (material constants, process temperatures, minimum feature sizes, etch selectivity) that you approved. It does not cover adhesion, deposition kinetics, residual stress, roughness or any full-wave effect. The bundled data packs are curated prototype values, not measurements of your tools.
 
 ---

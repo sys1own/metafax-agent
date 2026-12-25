@@ -64,12 +64,12 @@ def _clears(ir: MetaIR, lock: InitLock, packs: DataPacks, probe: LocalProbePropo
         edited = apply_proposal(ir, probe, lock, packs)
     except (SchemaFriction, ValidationError):
         return False
-    return not any(c.kind == kind for c in find_conflicts(edited, packs))
+    return not any(c.kind == kind for c in find_conflicts(edited, packs, process_t_max_k=lock.process_t_max_k))
 
 
 def process_levers(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[CandidateBridgeLever]:
     """Allow-listed single edits that were checked (zero tokens) to remove a whole class of conflict."""
-    conflicts = find_conflicts(ir, packs)
+    conflicts = find_conflicts(ir, packs, process_t_max_k=lock.process_t_max_k)
     levers: list[CandidateBridgeLever] = []
     for kind in sorted({c.kind for c in conflicts}):
         of_kind = [c for c in conflicts if c.kind == kind]
@@ -131,12 +131,63 @@ def process_levers(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[Candida
     return levers
 
 
+_REACH_CACHE: dict[tuple[str, str], CandidateBridgeLever | None] = {}
+
+
+def _domain_extremes(name: str, current: float, lock: InitLock) -> list[tuple[float, float]]:
+    """(probe_target, step_hint) pairs at a reachable boundary of a tunable parameter."""
+    if name == "n_pairs":
+        return [(min(30.0, max(12.0, current + 6.0)), min(3.0, 30.0 - current))] if current < 30 else []
+    if name == "relative_density":
+        hi = lock.relative_density_max or 0.95
+        return [(hi, min(0.03, hi - current))] if current < hi - 1e-6 else []
+    if name == "thickness_mm":
+        return [(200.0, min(25.0, 200.0 - current))] if current < 200.0 else []
+    if name == "fraction_a":
+        out = []
+        if current > 0.05:
+            out.append((0.05, -min(0.2, current - 0.05)))
+        if current < 0.95:
+            out.append((0.95, min(0.2, 0.95 - current)))
+        return out
+    return []
+
+
+def _with_tightest_tools(ir: MetaIR, lock: InitLock, packs: DataPacks) -> MetaIR:
+    """Substitute tighter-tolerance allow-listed deposition tools for reachability screening."""
+    if not ir.layers:
+        return ir
+    current_ops = {s.operator_id for s in ir.process if s.layer_index is not None}
+    better: list[str] = []
+    for oid in sorted(current_ops):
+        cur = packs.operator(oid)
+        if not cur.deposits_material or cur.op_class not in DEPOSITS:
+            continue
+        for cand in sorted(packs.operators.values(), key=lambda o: (o.thickness_tol_nm, o.t_process_k, o.operator_id)):
+            if (cand.deposits_material == cur.deposits_material and cand.op_class in DEPOSITS
+                    and cand.thickness_tol_nm < cur.thickness_tol_nm - 1e-9
+                    and (lock.process_t_max_k is None or cand.t_process_k <= lock.process_t_max_k)):
+                better.append(cand.operator_id)
+                break
+    if not better:
+        return ir
+    try:
+        return apply_proposal(ir, _probe("SUBSTITUTE_OPERATOR", new_operator_ids=tuple(better[:2])), lock, packs)
+    except (SchemaFriction, ValidationError):
+        return ir
+
+
 def parameter_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> list[CandidateBridgeLever]:
-    """Unlocked parameter moves that were checked to certify the physics closure."""
+    """Unlocked parameter moves that certify the physics closure, or confirm reachability within the domain."""
     if evaluation.physics.status == "CERTIFIED":
         return []
+    cache_key = (ir.seal(), lock.seal())
+    if cache_key in _REACH_CACHE:
+        hit = _REACH_CACHE[cache_key]
+        return [hit] if hit is not None else []
+    tunable = tunable_parameters(ir, lock)
     for name, deltas in PARAMETER_STEPS.items():
-        if name not in tunable_parameters(ir, lock):
+        if name not in tunable:
             continue
         for delta in deltas:
             try:
@@ -144,14 +195,66 @@ def parameter_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: E
             except (SchemaFriction, ValidationError):
                 continue
             if evaluate_physics(edited, lock, packs).status == "CERTIFIED":
-                return [CandidateBridgeLever(
+                lever = CandidateBridgeLever(
                     lever_kind="UNIT_CELL_REPARAMETERIZE", allow_listed_candidates=(name,),
-                    quantitative_requirement=f"move {name} by about {delta:+g} (additive parameter_deltas)")]
+                    quantitative_requirement=f"move {name} by about {delta:+g} (additive parameter_deltas)")
+                _REACH_CACHE[cache_key] = lever
+                return [lever]
+    # Multi-step reachability: never prune a family if its legal domain boundary (with tightest allow-listed tools) certifies.
+    tight_ir = _with_tightest_tools(ir, lock, packs)
+    for name in PARAMETER_STEPS:
+        if name not in tunable:
+            continue
+        cur = tunable[name]
+        for bound_val, step_hint in _domain_extremes(name, cur, lock):
+            if abs(step_hint) <= 1e-9:
+                continue
+            try:
+                extreme = apply_proposal(tight_ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas={name: bound_val - cur}),
+                                         lock, packs)
+            except (SchemaFriction, ValidationError):
+                continue
+            if evaluate_physics(extreme, lock, packs).status == "CERTIFIED":
+                lever = CandidateBridgeLever(
+                    lever_kind="UNIT_CELL_REPARAMETERIZE", allow_listed_candidates=(name,),
+                    quantitative_requirement=(f"move {name} by about {step_hint:+g} toward {bound_val:g} "
+                                              "(multi-step additive parameter_deltas)"))
+                _REACH_CACHE[cache_key] = lever
+                return [lever]
+    _REACH_CACHE[cache_key] = None
     return []
 
 
+def tolerance_operator_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> list[CandidateBridgeLever]:
+    """When physics is tolerance-limited (not CERTIFIED), offer allow-listed deposition tools with tighter thickness tolerance."""
+    if evaluation.physics.status == "CERTIFIED" or not ir.layers:
+        return []
+    current_ops = {s.operator_id for s in ir.process if s.layer_index is not None}
+    better: list[str] = []
+    for oid in sorted(current_ops):
+        cur = packs.operator(oid)
+        if not cur.deposits_material or cur.op_class not in DEPOSITS:
+            continue
+        for cand in sorted(packs.operators.values(), key=lambda o: (o.thickness_tol_nm, o.t_process_k, o.operator_id)):
+            if (cand.deposits_material == cur.deposits_material and cand.op_class in DEPOSITS
+                    and cand.thickness_tol_nm < cur.thickness_tol_nm - 1e-9
+                    and (lock.process_t_max_k is None or cand.t_process_k <= lock.process_t_max_k)):
+                better.append(cand.operator_id)
+                break
+    if not better:
+        return []
+    return [CandidateBridgeLever(
+        lever_kind="OPERATOR_SUBSTITUTION", allow_listed_candidates=tuple(better),
+        quantitative_requirement="substitute deposition operators with tighter thickness tolerance")]
+
+
 def levers_for(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> list[CandidateBridgeLever]:
-    return process_levers(ir, lock, packs) + parameter_levers(ir, lock, packs, evaluation)
+    proc = process_levers(ir, lock, packs)
+    tol = tolerance_operator_levers(ir, lock, packs, evaluation)
+    param = parameter_levers(ir, lock, packs, evaluation)
+    if evaluation.physics.status == "INCONCLUSIVE":
+        return proc + tol + param
+    return proc + param + tol
 
 
 def repairable(evaluation: Evaluation, levers: list[CandidateBridgeLever]) -> bool:

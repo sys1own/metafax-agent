@@ -109,6 +109,7 @@ class DeepSeekProvider:
     def __init__(
         self, budget: BudgetGovernor, pricing_path: str | Path | None = None, api_key: str | None = None,
         progress: Callable[[str], None] | None = None, transport: httpx.BaseTransport | None = None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> None:
         self.api_key = api_key or os.environ.get(KEY_ENV_VAR, "")
         if not self.api_key:
@@ -117,6 +118,7 @@ class DeepSeekProvider:
         self.budget = budget
         self._progress = progress or (lambda _msg: None)
         self._transport = transport
+        self._should_cancel = should_cancel
         self._dropped_params: set[str] = set()
 
     # ------------------------------------------------------------------ transport
@@ -134,6 +136,8 @@ class DeepSeekProvider:
         return body
 
     def _stream(self, body: dict[str, Any]) -> _Completion:
+        if self._should_cancel and self._should_cancel():
+            return _Completion("", "cancelled", {"prompt_tokens": 0, "completion_tokens": 0})
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
                    "Accept": "text/event-stream"}
         timeout = httpx.Timeout(connect=CONNECT_TIMEOUT_SECS, read=IDLE_READ_TIMEOUT_SECS, write=30.0,
@@ -143,6 +147,7 @@ class DeepSeekProvider:
         finish: str | None = None
         usage: dict[str, Any] | None = None
         accepted = False
+        cancelled = False
         start = time.monotonic()
         try:
             with httpx.Client(timeout=timeout, transport=self._transport) as client, client.stream(
@@ -152,6 +157,9 @@ class DeepSeekProvider:
                     self._raise_status(response.status_code, response.text, body)
                 accepted = True
                 for line in response.iter_lines():
+                    if self._should_cancel and self._should_cancel():
+                        cancelled = True
+                        break
                     if time.monotonic() - start > CALL_WALL_TIMEOUT_SECS:
                         break
                     if not line.startswith("data:"):
@@ -175,6 +183,10 @@ class DeepSeekProvider:
             if not accepted and not produced:
                 raise _Transient(f"{type(exc).__name__} contacting {self.pricing.base_url}") from exc
             finish = None
+        if cancelled:
+            usage = usage or {"prompt_tokens": estimate_prompt_tokens(body["messages"]),
+                              "completion_tokens": produced // 3 + 1, "estimated": True}
+            return _Completion("", "cancelled", usage)
         if finish is None:  # interrupted generation: book a conservative estimate, never use the partial text
             usage = {"prompt_tokens": estimate_prompt_tokens(body["messages"]), "completion_tokens": produced // 3 + 1,
                      "estimated": True}
@@ -227,6 +239,14 @@ class DeepSeekProvider:
         cached = int(usage.get("prompt_cache_hit_tokens", 0)
                      or (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0))
         completion = int(usage.get("completion_tokens", 0))
+        if done.finish == "cancelled":
+            if prompt > 0 or completion > 0:
+                cost = self.pricing.models[model].compute_usd(prompt, cached, completion)
+                record = {"prompt_tokens": prompt, "cached_tokens": cached, "completion_tokens": completion,
+                          "stage": stage, "estimated": bool(usage.get("estimated"))}
+                self.budget.settle(cost, request.role, model, request.cycle, usage=record, hold_id=hold_id,
+                                   finish_reason="cancelled")
+            raise ProviderError("PROVIDER_CANCELLED", f"{model} stream cancelled by operator")
         if prompt == 0 and completion == 0:
             raise ProviderError("PROVIDER_NO_USAGE", "provider reported no token usage; refusing to settle $0")
         cost = self.pricing.models[model].compute_usd(prompt, cached, completion)
@@ -326,9 +346,9 @@ class LazyDeepSeek:
 
     def __init__(self, budget: BudgetGovernor, pricing_path: str | Path | None = None,
                  progress: Callable[[str], None] | None = None, transport: httpx.BaseTransport | None = None,
-                 api_key: str | None = None) -> None:
+                 api_key: str | None = None, should_cancel: Callable[[], bool] | None = None) -> None:
         self._kwargs: dict[str, Any] = {"budget": budget, "pricing_path": pricing_path, "progress": progress,
-                                        "transport": transport, "api_key": api_key}
+                                        "transport": transport, "api_key": api_key, "should_cancel": should_cancel}
         self._client: DeepSeekProvider | None = None
 
     def _get(self) -> DeepSeekProvider:

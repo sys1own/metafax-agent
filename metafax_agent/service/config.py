@@ -56,11 +56,13 @@ class ServerConfig:
     def secret(self) -> str:
         return self.api_key or os.environ.get(KEY_ENV_VAR, "")
 
-    def provider_factory(self, progress: Callable[[str], None]) -> Callable[..., Any]:
+    def provider_factory(self, progress: Callable[[str], None],
+                         should_cancel: Callable[[], bool] | None = None) -> Callable[..., Any]:
         if self.provider == "scripted":
             return lambda budget, packs: ScriptedProvider(packs, budget, load_pricing(self.pricing).models)
         return lambda budget, _packs: LazyDeepSeek(
-            budget, self.pricing, progress=progress, transport=self.transport, api_key=self.api_key)
+            budget, self.pricing, progress=progress, transport=self.transport, api_key=self.api_key,
+            should_cancel=should_cancel)
 
     def provider_status(self) -> dict[str, Any]:
         if self.provider == "scripted":

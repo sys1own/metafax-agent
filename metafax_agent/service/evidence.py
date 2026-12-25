@@ -119,6 +119,16 @@ class Evidence:
             raise ServiceError(422, "TAMPERED", str(exc).replace(str(self.store.root), "<projects>")[:300]) from exc
         except ConfigError as exc:
             raise ServiceError(422, "NOT_PUBLISHED", str(exc).replace(str(self.store.root), "<projects>")[:300]) from exc
+        meta = self.store.read(project_id)
+        record, _ = self.store.outcome(project_id)
+        if record and (
+            meta.get("status") != record["verdict"]
+            or meta.get("cycles") != record["cycles"]
+            or meta.get("exit_code") != record["exit_code"]
+            or abs(float(meta.get("settled_usd", 0.0)) - float(summary["settled_usd"])) > 1e-6
+        ):
+            self.store.update(project_id, integrity="TAMPERED")
+            raise ServiceError(422, "TAMPERED", "project_meta.json disagrees with sealed state.db")
         self.store.update(project_id, integrity="VERIFIED")
         return summary
 

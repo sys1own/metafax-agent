@@ -97,6 +97,9 @@ def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> Met
             for mat in (high, low):
                 d = t["order"] * lam / (4 * packs.nk(mat, lam).real)
                 built.append((LayerSpec(material=mat, thickness_nm=round(d, 2)), operator_for(packs, mat, tool)))
+        if (lock.n_pairs is None and not lock.existing_layers and len(built) >= 2
+                and abs(packs.nk(low, lam) - packs.nk(material_id(lock.substrate), lam)) < 1e-9):
+            built.pop()
         return _planar(family, lock, packs, built)
     if kind == "airgap_al":
         high = LayerSpec(material="TiO2", thickness_nm=round(lam / (4 * packs.nk("TiO2", lam).real), 2))
@@ -287,8 +290,11 @@ def tunable_parameters(ir: MetaIR, lock: InitLock) -> dict[str, float]:
     built = [x for x in ir.layers if x.role == "FUNCTIONAL" and x.material not in {y.material for y in lock.existing_layers}]
     if ir.physics_domain in ("OPTICAL", "RF_THZ") and len(built) >= 2:
         high, low = built[0].material, built[1].material
-        if lock.n_pairs is None and len(built) % 2 == 0 and [x.material for x in built] == [high, low] * (len(built) // 2):
-            out["n_pairs"] = len(built) // 2
+        mats = [x.material for x in built]
+        even_bragg = len(built) % 2 == 0 and mats == [high, low] * (len(built) // 2)
+        odd_bragg = len(built) >= 3 and len(built) % 2 == 1 and mats == [high, low] * (len(built) // 2) + [high]
+        if lock.n_pairs is None and (even_bragg or odd_bragg):
+            out["n_pairs"] = (len(built) + 1) // 2
         out["d_H_nm"], out["d_L_nm"] = built[0].thickness_nm, built[1].thickness_nm
     if ir.lattice is not None:
         if lock.relative_density is None:
@@ -311,12 +317,18 @@ def _set_pairs(ir: MetaIR, lock: InitLock, pairs: int) -> MetaIR:
         raise SchemaFriction("n_pairs must stay within 1..30")
     coat_materials = {y.material for y in lock.existing_layers}
     idx = [i for i, x in enumerate(ir.layers) if x.role == "FUNCTIONAL" and x.material not in coat_materials]
+    odd_bragg = len(idx) % 2 == 1
     unit = [ir.layers[idx[0]], ir.layers[idx[1]]]
     tools = {s.layer_index: s.operator_id for s in ir.process if s.layer_index is not None}
     head = list(range(idx[0]))
     tail = list(range(idx[-1] + 1, len(ir.layers)))
-    layers = [ir.layers[i] for i in head] + unit * pairs + [ir.layers[i] for i in tail]
-    ops = [tools.get(i) for i in head] + [tools[idx[0]], tools[idx[1]]] * pairs + [tools.get(i) for i in tail]
+    mid_layers = unit * pairs
+    mid_ops = [tools[idx[0]], tools[idx[1]]] * pairs
+    if odd_bragg:
+        mid_layers.pop()
+        mid_ops.pop()
+    layers = [ir.layers[i] for i in head] + mid_layers + [ir.layers[i] for i in tail]
+    ops = [tools.get(i) for i in head] + mid_ops + [tools.get(i) for i in tail]
     items = [(ops[i], f"layer_{i}", i) for i in reversed(range(len(layers))) if ops[i] is not None]
     items += [(s.operator_id, s.target, None) for s in ir.process if s.layer_index is None]
     return _with(ir, layers=layers, process=list(_steps(items)))
