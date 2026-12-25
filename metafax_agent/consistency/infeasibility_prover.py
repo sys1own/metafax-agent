@@ -85,4 +85,22 @@ def prove_physical_infeasibility(lock: InitLock, packs: DataPacks) -> PhysicalBo
             if recs and target.threshold > max(recs):
                 return _violation(lock, "WIENER_UPPER", max(recs), target.threshold, "W/mK",
                                   "Effective conductivity cannot exceed the most conductive constituent.")
+    if lock.process_t_max_k is not None:
+        dep_classes = ("DEPOSITION", "COATING")
+        if lock.physics_domain == "OPTICAL":
+            mats = set(lock.stack_materials) if lock.stack_materials else set(packs.optical)
+            ops = [o for o in packs.operators.values()
+                   if o.op_class == "DEPOSITION" and o.deposits_material in mats]
+        else:
+            ops = [o for o in packs.operators.values() if o.op_class in ("PATTERNING", *dep_classes)]
+        if ops:
+            min_t = min(o.t_process_k for o in ops)
+            if lock.process_t_max_k < min_t - 1e-9:
+                lowest = sorted(o.operator_id for o in ops if abs(o.t_process_k - min_t) <= 1e-9)
+                return _violation(
+                    lock, "PROCESS_WINDOW_THERMAL_FLOOR", min_t, lock.process_t_max_k, "K",
+                    f"Requested process temperature ceiling {lock.process_t_max_k:g} K is strictly below the lowest "
+                    f"compatible sealed-pack fabrication operator temperature {min_t:g} K ({', '.join(lowest[:3])}); "
+                    "infeasible within the sealed data pack.",
+                    ("process_t_max_k", "sealed_pack_operator_t_min"), min_operator_t_k=min_t)
     return None

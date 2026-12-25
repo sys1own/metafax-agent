@@ -15,6 +15,8 @@ from metafax_agent.service.project_service import ProjectStore
 
 
 def _finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ServiceError(400, "BAD_REQUEST", f"{name} must be a finite number")
     try:
         out = float(value)
     except (TypeError, ValueError) as exc:

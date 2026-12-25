@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -20,12 +21,16 @@ from metafax_agent.storage.manifest import MANIFEST_NAME, RunManifest
 from metafax_agent.storage.sealing import SealTag, seal_bytes, seal_jcs
 from metafax_agent.storage.state_db import StateDB
 
+META_NAME = "project_meta.json"
+
 
 def require_workspace(workspace: str | Path) -> Path:
     root = Path(workspace)
-    if not (root / STATE_DB_NAME).is_file():
-        raise ConfigError(f"no run found in {root}")
-    return root
+    if (root / STATE_DB_NAME).is_file():
+        return root
+    if (root / META_NAME).is_file() and (root / "workspace" / STATE_DB_NAME).is_file():
+        return root / "workspace"
+    raise ConfigError(f"no run found in {root}")
 
 
 def _check(condition: bool, what: str) -> None:
@@ -89,5 +94,22 @@ def _audit(root: Path, packs_dir: str | Path | None) -> dict[str, Any]:
         cert = prove_physical_infeasibility(lock, packs)
         _check(cert is not None and any(c["cert_blake3"] == cert.cert_blake3 for c in record["certificates"]),
                "the infeasibility certificate no longer reproduces")
+    meta_path = root.parent / META_NAME
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SealingError(f"{META_NAME} is corrupted: {type(exc).__name__}") from exc
+        _check(isinstance(meta, dict), f"{META_NAME} is not a JSON object")
+        if root.parent.name.startswith("p-") and len(root.parent.name) == 10:
+            _check(meta.get("project_id") == root.parent.name, f"{META_NAME} project_id disagrees with directory")
+        _check(meta.get("status") == record["verdict"], f"{META_NAME} status disagrees with sealed verdict")
+        _check(meta.get("cycles") == record["cycles"], f"{META_NAME} cycles disagrees with sealed ledger")
+        _check(meta.get("exit_code") == record["exit_code"], f"{META_NAME} exit_code disagrees with sealed verdict")
+        _check(abs(float(meta.get("settled_usd", 0.0)) - float(spent)) <= 1e-6,
+               f"{META_NAME} settled_usd disagrees with sealed billing chain")
+        raw_dir = (root / DIRECTIVE_NAME).read_text(encoding="utf-8").strip()
+        _check(meta.get("directive") in (lock.directive_text, raw_dir),
+               f"{META_NAME} directive disagrees with sealed INIT_LOCK")
     return {"verdict": record["verdict"], "frozen_core_merkle": merkle, "billing_rows": manifest.billing_rows,
             "settled_usd": spent, "settled_entries": calls, "parity_max_delta": parity_delta}

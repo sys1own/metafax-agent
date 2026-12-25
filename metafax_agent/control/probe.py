@@ -145,6 +145,8 @@ def probe_design(
                 **_BASE, edit_operation="SUBSTITUTE_OPERATOR", new_operator_ids=tuple(operators)), lock, packs)
             outside.append("the process operators differ from the certified process")
         for name, value in (settings or {}).items():
+            if isinstance(value, bool) or not math.isfinite(float(value)):
+                raise ConfigError(f"{name} must be a finite number")
             current = tunable_parameters(ir, lock)
             if name not in current:
                 raise ConfigError(f"'{name}' is not tunable; tunable parameters are {sorted(current)}")
@@ -162,14 +164,14 @@ def probe_design(
     changes: dict[str, Any] = {}
     for key, value, limit in (("tol_abs_nm", tol_abs_nm, lock.tol_abs_nm), ("tol_rel", tol_rel, lock.tol_rel)):
         if value is not None:
-            if not math.isfinite(value) or value < 0:
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ConfigError(f"{key} must be a non-negative finite number")
             changes[key] = value
             if value > limit + 1e-12:
                 outside.append(f"{key} = {value:g} exceeds the certified {limit:g}")
     if band is not None:
         lo, hi = band
-        if not (math.isfinite(lo) and math.isfinite(hi)) or lock.band_lo is None or not 0 < lo <= hi:
+        if isinstance(lo, bool) or isinstance(hi, bool) or not (math.isfinite(lo) and math.isfinite(hi)) or lock.band_lo is None or not 0 < lo <= hi:
             raise ConfigError("this design takes no band, or the band is not ordered")
         changes.update(band_lo=lo, band_hi=hi)
         if lo < lock.band_lo - 1e-9 or hi > (lock.band_hi or lock.band_lo) + 1e-9:

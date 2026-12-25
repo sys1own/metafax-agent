@@ -36,8 +36,9 @@ AXIS_GAP = {
     "dim": "FEATURE_RESOLUTION_GAP", "chem": "MATERIAL_INTERFACE_GAP", "int": "MATERIAL_INTERFACE_GAP",
     "prop": "EFFECTIVE_PROPERTY_GAP", "tol": "TOLERANCE_MARGIN_GAP",
 }
-PARAMETER_STEPS = {"n_pairs": (1, 2, 3), "relative_density": (0.01, 0.02), "strut_angle_deg": (-5.0, 5.0),
-                   "thickness_mm": (10.0, 25.0), "cell_period_mm": (-2.0, -4.0), "fraction_a": (-0.2, 0.2)}
+PARAMETER_STEPS = {"n_pairs": (1, 2, 3, -1, -2, 6, 10), "relative_density": (0.01, 0.02, -0.01),
+                   "strut_angle_deg": (-5.0, 5.0), "thickness_mm": (10.0, 25.0),
+                   "cell_period_mm": (-2.0, -4.0), "fraction_a": (-0.2, 0.2)}
 
 
 def route(evaluation: Evaluation) -> str:
@@ -135,9 +136,19 @@ _REACH_CACHE: dict[tuple[str, str], CandidateBridgeLever | None] = {}
 
 
 def _domain_extremes(name: str, current: float, lock: InitLock) -> list[tuple[float, float]]:
-    """(probe_target, step_hint) pairs at a reachable boundary of a tunable parameter."""
+    """(probe_target, step_hint) pairs spanning bracketed geometric headroom up to the legal domain boundary."""
     if name == "n_pairs":
-        return [(min(30.0, max(12.0, current + 6.0)), min(3.0, 30.0 - current))] if current < 30 else []
+        targets: list[tuple[float, float]] = []
+        seen: set[float] = {current}
+        for cand in (min(30.0, current + 6.0), min(30.0, current + 12.0), 30.0):
+            if cand > current and cand not in seen:
+                seen.add(cand)
+                targets.append((cand, min(6.0, cand - current)))
+        if current > 5.0:
+            lo = max(1.0, current - 4.0)
+            if lo not in seen:
+                targets.append((lo, max(-3.0, lo - current)))
+        return targets
     if name == "relative_density":
         hi = lock.relative_density_max or 0.95
         return [(hi, min(0.03, hi - current))] if current < hi - 1e-6 else []
@@ -200,33 +211,34 @@ def parameter_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: E
                     quantitative_requirement=f"move {name} by about {delta:+g} (additive parameter_deltas)")
                 _REACH_CACHE[cache_key] = lever
                 return [lever]
-    # Multi-step reachability: never prune a family if its legal domain boundary (with tightest allow-listed tools) certifies.
+    # Multi-step reachability: check current tools first, then tightest allow-listed tools so we never prune prematurely.
     tight_ir = _with_tightest_tools(ir, lock, packs)
-    for name in PARAMETER_STEPS:
-        if name not in tunable:
-            continue
-        cur = tunable[name]
-        for bound_val, step_hint in _domain_extremes(name, cur, lock):
-            if abs(step_hint) <= 1e-9:
+    for base_ir in (ir, tight_ir) if tight_ir is not ir else (ir,):
+        for name in PARAMETER_STEPS:
+            if name not in tunable:
                 continue
-            try:
-                extreme = apply_proposal(tight_ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas={name: bound_val - cur}),
-                                         lock, packs)
-            except (SchemaFriction, ValidationError):
-                continue
-            if evaluate_physics(extreme, lock, packs).status == "CERTIFIED":
-                lever = CandidateBridgeLever(
-                    lever_kind="UNIT_CELL_REPARAMETERIZE", allow_listed_candidates=(name,),
-                    quantitative_requirement=(f"move {name} by about {step_hint:+g} toward {bound_val:g} "
-                                              "(multi-step additive parameter_deltas)"))
-                _REACH_CACHE[cache_key] = lever
-                return [lever]
+            cur = tunable[name]
+            for bound_val, step_hint in _domain_extremes(name, cur, lock):
+                if abs(step_hint) <= 1e-9:
+                    continue
+                try:
+                    extreme = apply_proposal(base_ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas={name: bound_val - cur}),
+                                             lock, packs)
+                except (SchemaFriction, ValidationError):
+                    continue
+                if evaluate_physics(extreme, lock, packs).status == "CERTIFIED":
+                    lever = CandidateBridgeLever(
+                        lever_kind="UNIT_CELL_REPARAMETERIZE", allow_listed_candidates=(name,),
+                        quantitative_requirement=(f"move {name} by about {step_hint:+g} toward {bound_val:g} "
+                                                  "(multi-step additive parameter_deltas)"))
+                    _REACH_CACHE[cache_key] = lever
+                    return [lever]
     _REACH_CACHE[cache_key] = None
     return []
 
 
 def tolerance_operator_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> list[CandidateBridgeLever]:
-    """When physics is tolerance-limited (not CERTIFIED), offer allow-listed deposition tools with tighter thickness tolerance."""
+    """When an operator's own tolerance dominates lock.tol_abs_nm and blocks physics, offer strictly tighter tools."""
     if evaluation.physics.status == "CERTIFIED" or not ir.layers:
         return []
     current_ops = {s.operator_id for s in ir.process if s.layer_index is not None}
@@ -234,6 +246,8 @@ def tolerance_operator_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, eval
     for oid in sorted(current_ops):
         cur = packs.operator(oid)
         if not cur.deposits_material or cur.op_class not in DEPOSITS:
+            continue
+        if cur.thickness_tol_nm <= lock.tol_abs_nm + 1e-9:
             continue
         for cand in sorted(packs.operators.values(), key=lambda o: (o.thickness_tol_nm, o.t_process_k, o.operator_id)):
             if (cand.deposits_material == cur.deposits_material and cand.op_class in DEPOSITS
@@ -243,6 +257,13 @@ def tolerance_operator_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, eval
                 break
     if not better:
         return []
+    try:
+        sub = apply_proposal(ir, _probe("SUBSTITUTE_OPERATOR", new_operator_ids=tuple(better[:2])), lock, packs)
+        ev_sub = evaluate_physics(sub, lock, packs)
+    except (SchemaFriction, ValidationError):
+        return []
+    if ev_sub.status != "CERTIFIED" and ev_sub.tol_margin_rel <= evaluation.physics.tol_margin_rel + 1e-9:
+        return []
     return [CandidateBridgeLever(
         lever_kind="OPERATOR_SUBSTITUTION", allow_listed_candidates=tuple(better),
         quantitative_requirement="substitute deposition operators with tighter thickness tolerance")]
@@ -250,9 +271,9 @@ def tolerance_operator_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, eval
 
 def levers_for(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> list[CandidateBridgeLever]:
     proc = process_levers(ir, lock, packs)
-    tol = tolerance_operator_levers(ir, lock, packs, evaluation)
     param = parameter_levers(ir, lock, packs, evaluation)
-    if evaluation.physics.status == "INCONCLUSIVE":
+    tol = tolerance_operator_levers(ir, lock, packs, evaluation)
+    if evaluation.physics.status == "INCONCLUSIVE" and tol:
         return proc + tol + param
     return proc + param + tol
 
@@ -289,6 +310,27 @@ def compile_witness(
                 parameter_symbol=f"{c.kind}_{c.material}", current_value=c.required, required_threshold=c.achievable,
                 unit=units[c.kind], signed_deficit=-abs(c.required - c.achievable), local_gradient=-1.0))
     sens.extend(evaluation.physics.sensitivities)
+    if evaluation.physics.status != "CERTIFIED" and len(sens) < 6:
+        tunable = tunable_parameters(branch.ir, lock)
+        for name in ("n_pairs", "relative_density", "thickness_mm", "fraction_a"):
+            if name not in tunable or any(s.parameter_symbol == name for s in sens):
+                continue
+            step = PARAMETER_STEPS[name][0]
+            try:
+                probed = apply_proposal(branch.ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas={name: step}), lock, packs)
+                ev_p = evaluate_physics(probed, lock, packs)
+            except (SchemaFriction, ValidationError):
+                continue
+            # Negative gradient means increasing `name` reduces the gap toward certification.
+            p_gap_cur = max(0.0, -evaluation.physics.tol_margin_rel)
+            p_gap_new = 0.0 if ev_p.status == "CERTIFIED" else max(0.0, -ev_p.tol_margin_rel)
+            grad = (p_gap_new - p_gap_cur) / step if abs(step) > 1e-12 else 0.0
+            sens.append(DirectionalSensitivity(
+                parameter_symbol=name, current_value=float(tunable[name]),
+                required_threshold=float(tunable[name] + step), unit="1",
+                signed_deficit=-abs(p_gap_cur), local_gradient=round(grad, 6)))
+            if len(sens) >= 6:
+                break
     briefs = []
     if evaluation.process.certificate is not None:
         briefs.append(evaluation.process.certificate.causal_brief)

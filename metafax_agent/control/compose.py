@@ -12,11 +12,12 @@ from typing import Any
 
 from metafax_agent.control.preflight_scope import preflight
 from metafax_agent.data_packs.loader import DataPacks
-from metafax_agent.schemas.errors import ConfigError
+from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
 from metafax_agent.schemas.metair import InitLock
 
 MAX_DIRECTIVE = 8000
-DOMAINS = ("AUTO", "OPTICAL", "ACOUSTIC", "MECHANICAL", "THERMAL", "RF_THZ")
+SUPPORTED_DOMAINS = ("OPTICAL", "ACOUSTIC", "MECHANICAL", "THERMAL")
+DOMAINS = ("AUTO", *SUPPORTED_DOMAINS, "RF_THZ")
 ENTRY_MODES = ("target", "architecture")
 SUBSTRATES = ("fused_silica", "silicon")
 
@@ -48,6 +49,9 @@ def normalize_fields(raw: Any) -> dict[str, Any]:
     unit = str(raw.get("tolerance_unit") or "nm")
     if domain not in DOMAINS:
         raise ConfigError(f"domain must be one of {DOMAINS}")
+    if domain != "AUTO" and domain not in SUPPORTED_DOMAINS:
+        raise PreflightRefusalError("REFUSED_UNSUPPORTED_DOMAIN",
+                                    f"domain '{domain}' has no sealed reference data packs")
     if mode not in ENTRY_MODES:
         raise ConfigError(f"entry_mode must be one of {ENTRY_MODES}")
     if unit not in ("nm", "%"):
@@ -85,7 +89,8 @@ def compose(directive: str, fields: dict[str, Any], packs: DataPacks) -> Compose
     if material:
         if base.physics_domain == "OPTICAL":
             if material not in SUBSTRATES:
-                raise ConfigError(f"optical substrates are {SUBSTRATES}")
+                raise PreflightRefusalError("REFUSED_UNSUPPORTED_MATERIAL",
+                                            f"substrate '{material}' is not in the sealed optical substrates {SUBSTRATES}")
             if material != base.substrate:
                 if "substrate=fused_silica" not in base.defaults_applied:
                     raise ConfigError(f"the directive names the {base.substrate} substrate; the field says {material}")
@@ -93,7 +98,8 @@ def compose(directive: str, fields: dict[str, Any], packs: DataPacks) -> Compose
                 applied.append(f"substrate = {material}")
         elif base.physics_domain == "MECHANICAL":
             if material not in packs.solids:
-                raise ConfigError(f"'{material}' is not a solid in the sealed data pack")
+                raise PreflightRefusalError("REFUSED_UNSUPPORTED_MATERIAL",
+                                            f"'{material}' is not a solid in the sealed data pack")
             changes["solid_material"] = material
             applied.append(f"solid material = {material}")
         else:

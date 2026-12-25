@@ -45,6 +45,8 @@ def verdict_group(status: str) -> str:
         return "RUNNING"
     if status == "DRAFT":
         return "DRAFT"
+    if status == "TAMPERED":
+        return "TAMPERED"
     return "UNCERTIFIED"
 
 
@@ -72,7 +74,13 @@ class ProjectStore:
 
     # ------------------------------------------------------------------ metadata
     def read(self, project_id: str, *, trashed: bool = False) -> dict[str, Any]:
-        return json.loads((self.path(project_id, trashed=trashed) / META_NAME).read_text(encoding="utf-8"))
+        try:
+            data = json.loads((self.path(project_id, trashed=trashed) / META_NAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ServiceError(422, "TAMPERED", f"project_meta.json is unreadable: {type(exc).__name__}") from exc
+        if not isinstance(data, dict):
+            raise ServiceError(422, "TAMPERED", "project_meta.json is not a JSON object")
+        return data
 
     def _write(self, folder: Path, meta: dict[str, Any]) -> None:
         tmp = folder / f".{META_NAME}.tmp"
@@ -106,7 +114,7 @@ class ProjectStore:
             return meta
 
     def reconcile(self, meta: dict[str, Any]) -> dict[str, Any]:
-        """Derive authoritative run fields from sealed state.db when idle so unsealed project_meta.json cannot spoof UI values."""
+        """Derive authoritative run fields from sealed state.db and flag TAMPERED when project_meta.json disagrees."""
         project_id = meta.get("project_id", "")
         if meta.get("status") in ACTIVE or not PROJECT_ID_RE.match(project_id):
             return meta
@@ -116,11 +124,31 @@ class ProjectStore:
         try:
             with StateDB(db_path, read_only=True) as db:
                 record = db.get_metadata("outcome")
+                run = db.get_metadata("run")
                 spent = db.billing_total_usd()
         except (sqlite3.DatabaseError, ValueError, KeyError, TypeError):
-            return {**meta, "integrity": "TAMPERED"}
+            return {**meta, "status": "TAMPERED", "integrity": "TAMPERED"}
         if not record:
             return meta
+        tampered = (
+            meta.get("status") != record["verdict"]
+            or meta.get("cycles") != record["cycles"]
+            or meta.get("exit_code") != record["exit_code"]
+            or abs(float(meta.get("settled_usd", 0.0)) - float(spent)) > 1e-6
+        )
+        if not tampered and run and run.get("init_lock"):
+            sealed_dir = str(run["init_lock"].get("directive_text") or "")
+            if sealed_dir and meta.get("directive") != sealed_dir:
+                tampered = True
+        if tampered:
+            return {
+                **meta,
+                "status": "TAMPERED",
+                "integrity": "TAMPERED",
+                "exit_code": record["exit_code"],
+                "cycles": record["cycles"],
+                "settled_usd": spent,
+            }
         return {
             **meta,
             "status": record["verdict"],
@@ -140,10 +168,22 @@ class ProjectStore:
                     continue
                 try:
                     meta = json.loads((folder / META_NAME).read_text(encoding="utf-8"))
+                    if not isinstance(meta, dict):
+                        raise ValueError("not a dict")
                 except (OSError, ValueError):
+                    out.append({
+                        "project_id": folder.name, "name": folder.name, "directive": "", "fields": {},
+                        "parent_id": None, "status": "TAMPERED", "integrity": "TAMPERED", "created_at": 0.0,
+                        "updated_at": 0.0, "runs": [], "cycles": 0, "settled_usd": 0.0, "cap_usd": None,
+                        "exit_code": None, "domain": None, "note": "project_meta.json is corrupted",
+                        "trashed": trashed, "group": "TAMPERED",
+                    })
                     continue
                 if not trashed:
-                    meta = self.reconcile(meta)
+                    if meta.get("project_id") != folder.name:
+                        meta = {**meta, "project_id": folder.name, "status": "TAMPERED", "integrity": "TAMPERED"}
+                    else:
+                        meta = self.reconcile(meta)
                 out.append({**meta, "trashed": trashed, "group": verdict_group(meta["status"])})
         return sorted(out, key=lambda m: -m["created_at"])
 

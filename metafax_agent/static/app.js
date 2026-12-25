@@ -206,10 +206,12 @@
     const plan = state.plan;
     if (!plan || plan.stale) return;
     plan.stale = true;
+    plan.ready = false;
     plan.digest = null;
     $("plan-run-btn").disabled = true;
+    $("plan-run-btn").setAttribute("aria-disabled", "true");
     $("plan-apply-btn").disabled = true;
-    $("plan-meta").textContent = "STALE: an input changed. Plan again.";
+    $("plan-meta").textContent = "Inputs changed — re-plan required";
     $("plan-digest").textContent = "assumptions_digest invalidated";
     if (plan.id) guard(() => api("POST", `/api/v1/plan/${plan.id}/invalidate`, {}));
   }
@@ -290,6 +292,7 @@
     $("plan-count").textContent = String(plan.assumptions_ledger.length);
     $("plan-run-btn").textContent = plan.assumptions_ledger.length ? "Approve Assumptions & Run" : "Run Planned Task";
     $("plan-run-btn").disabled = !state.plan.ready;
+    $("plan-run-btn").setAttribute("aria-disabled", String(!state.plan.ready));
     $("plan-apply-btn").disabled = !state.plan.ready;
     $("plan-digest").textContent = plan.assumptions_digest ? `digest ${plan.assumptions_digest.slice(0, 12)}\u2026` : "";
     $("plan-card").scrollIntoView({ block: "nearest", behavior: "smooth" });

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from metafax_agent.control.compose import compose, normalize_fields, validate_directive
@@ -14,22 +13,14 @@ from metafax_agent.service.config import ServerConfig
 from metafax_agent.service.errors import ServiceError
 from metafax_agent.service.evidence import Evidence
 from metafax_agent.service.meter import SideMeter
-from metafax_agent.service.plan_service import PlanService
+from metafax_agent.service.plan_service import PlanService, split_tags
 from metafax_agent.service.probe_service import ProbeService
 from metafax_agent.service.project_service import RESUMABLE, ProjectStore, verdict_group
 from metafax_agent.service.run_manager import RunManager
 from metafax_agent.service.sse_v2 import EventBroker
 from metafax_agent.storage.state_db import StateDB
 
-_TAG = re.compile(r"@project:([A-Za-z0-9-]+)")
 MAX_STEPS = 300
-
-
-def split_tags(text: str) -> tuple[str, str | None]:
-    tags = sorted(set(_TAG.findall(text)))
-    if len(tags) > 1:
-        raise ServiceError(400, "BAD_REQUEST", "use one @project:<id> tag per request")
-    return " ".join(_TAG.sub("", text).split()) if tags else text, tags[0] if tags else None
 
 
 class WorkspaceService:
@@ -40,7 +31,7 @@ class WorkspaceService:
         self.meter = SideMeter(config)
         self.runs = RunManager(self.store, config, self.broker)
         self.evidence = Evidence(config, self.store, self.meter)
-        self.plans = PlanService(config, self.meter)
+        self.plans = PlanService(config, self.meter, self.store)
         self.probes = ProbeService(config, self.store, self.evidence)
 
     # ------------------------------------------------------------------ projects
@@ -139,7 +130,7 @@ class WorkspaceService:
         plan_id, digest = payload.get("plan_id") or None, payload.get("assumptions_digest") or None
         approved: list[str] | None = None
         if plan_id:
-            approved = self.plans.verify(str(plan_id), directive, fields, budget, digest)
+            approved = self.plans.verify(str(plan_id), directive, fields, budget, digest, parent_id=str(parent) if parent else None)
         elif digest or payload.get("assumptions_approved"):
             raise ServiceError(400, "ASSUMPTIONS_DIGEST_REQUIRED",
                                "approval is only accepted together with the plan_id and digest of a reviewed ledger")

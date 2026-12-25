@@ -197,7 +197,8 @@ def test_non_editable_wheel_install_runs_from_outside_the_tree(tmp_path):
         import sysconfig
         wheel_site = run(python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))").stdout.strip()
         (Path(wheel_site) / "_parent_venv_deps.pth").write_text(sysconfig.get_path("purelib") + "\n", encoding="utf-8")
-    built = run(python, "-m", "pip", "wheel", "--no-deps", "-w", str(base / "dist"), str(source))
+    # Build the wheel with sys.executable so PEP 621 [project] metadata never inherits a pre-68 system setuptools.
+    built = run(sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(base / "dist"), str(source))
     assert built.returncode == 0, built.stderr[-3000:]
     wheel = next((base / "dist").glob("metafax_agent-*.whl"))
     installed = run(python, "-m", "pip", "install", "--no-deps", "--force-reinstall", str(wheel))

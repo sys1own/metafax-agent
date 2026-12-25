@@ -29,6 +29,106 @@ _GE = r"(?:≥|>=|=>|at least|no less than|not less than|above|exceeding|of at l
 _LE = r"(?:≤|<=|at most|no more than|not more than|below|under|of at most)"
 _SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 _MATERIALS = ("TiO2", "SiO2", "Al2O3", "Si3N4", "MgF2")
+_KNOWN_MATERIAL_ALIASES = frozenset({
+    "tio2", "titania", "titanium dioxide",
+    "sio2", "silica", "fused silica", "fused-silica", "fused_silica", "quartz", "glass", "silicon dioxide",
+    "poss", "poss-silica", "poss_silica",
+    "al2o3", "alumina", "sapphire", "aluminum oxide", "aluminium oxide",
+    "si3n4", "silicon nitride",
+    "mgf2", "magnesium fluoride",
+    "si", "silicon", "polysilicon", "poly-si", "poly_si",
+    "al", "aluminum", "aluminium",
+    "cu", "copper",
+    "air", "vacuum", "void",
+    "polymer", "optical polymer", "optical_polymer", "polyimide", "polyimide_pi2611", "pi2611",
+    "su-8", "su8", "pdms", "acrylate", "ip-dip", "ipdip", "resin", "photopolymer",
+    "melamine", "melamine foam", "melamine_foam", "polyurethane", "polyurethane foam", "polyurethane_foam",
+    "foam", "printed_gyroid", "printed_labyrinth",
+})
+_GENERIC_MATERIAL_WORDS = frozenset({
+    "dielectric", "all-dielectric", "multilayer", "lattice", "absorber", "reflector", "mirror", "thin-film", "thin",
+    "porous", "cellular", "ceramic", "metal", "metallic", "solid", "isotropic", "anisotropic", "planar", "periodic",
+    "laminate", "composite", "metamaterial", "metasurface", "stack", "coating", "film", "layer", "layers", "bilayer",
+    "truss", "octet", "gyroid", "labyrinth", "honeycomb", "bragg", "quarter-wave", "quarter", "half-wave", "wave",
+    "peald", "ald", "pecvd", "ibsd", "dlp", "2pp", "2gl", "ebl", "drie", "hf", "xef2", "pmma", "default", "standard",
+    "passive", "optical", "photonic", "acoustic", "phononic", "mechanical", "thermal", "high", "low", "index",
+    "high-index", "low-index", "broadband", "narrowband", "tunable", "antireflection", "ar", "hr", "lossless",
+    "non-absorbing", "visible", "infrared", "near-infrared", "telecom", "subwavelength", "homogenized", "effective",
+    "sound", "heat", "light", "stiff", "lightweight", "micro", "nano", "cleanroom", "ambient", "cryogenic",
+    "low-temperature", "high-temperature", "room-temperature", "dual", "multi", "alternating", "paired", "single",
+    "double", "triple", "open-cell", "closed-cell", "process", "fabrication", "deposition", "etch", "release",
+    "substrate", "wafer", "target", "property", "box", "unit", "cell", "strut", "wall", "feature", "existing",
+    "pre-existing", "functional", "cladding", "spacer", "cavity", "core", "shell", "matrix", "filler", "phase",
+    "constituent", "material", "materials", "medium", "media", "structure", "design", "architected", "micro-architected",
+    "normal", "oblique", "polymeric", "oxide", "nitride", "fluoride", "rf", "thz", "ghz", "khz", "hz", "ir", "uv",
+    "vis", "nir", "swir", "mwir", "lwir", "te", "tm", "s-pol", "p-pol", "w", "mk", "nm", "um", "mm", "cm", "m",
+    "gpa", "mpa", "k", "s", "lambda", "a", "b", "h", "l", "n", "r", "t", "e", "d", "f", "g", "p", "q", "v", "x", "y",
+    "z", "3d", "2d", "1d", "3-d", "2-d", "1-d", "starting", "two", "three", "four", "five", "one", "its", "their",
+    "this", "that", "any", "all", "new", "same", "other", "with", "without", "for", "and", "or", "in", "on", "of",
+    "to", "by", "at", "as", "an", "the", "my", "our", "your", "from", "into", "over", "under", "across", "within",
+    "between", "above", "below", "through", "per", "pair", "pairs", "period", "periods", "step", "steps",
+    "reflectance", "reflectivity", "transmittance", "transmission", "absorption", "absorptance", "conductivity",
+    "modulus", "stiffness", "density", "tolerance", "temperature", "ceiling", "band", "wavelength", "frequency",
+})
+_UNIT_SLASH_PAIRS = frozenset({
+    ("w", "mk"), ("w", "m"), ("nm", "s"), ("um", "s"), ("a", "lambda"), ("rf", "thz"),
+    ("te", "tm"), ("s", "p"), ("high", "low"), ("void", "solid"), ("solid", "void"),
+    ("optical", "photonic"), ("acoustic", "phononic"), ("in-plane", "through-plane"),
+    ("yes", "no"), ("and", "or"), ("plus", "minus"),
+})
+_STACK_PAIR_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_-]{1,24})\s*/\s*([A-Za-z][A-Za-z0-9_-]{1,24})\b")
+_EXPLICIT_MAT_RE = re.compile(
+    r"\b(?:using|made of|composed of|fabricated from|built from)\s+(?:a\s+|an\s+|the\s+)?"
+    r"([A-Za-z][A-Za-z0-9_-]{2,24}(?:[- ][A-Za-z0-9_-]{2,20})?)",
+    re.I,
+)
+_SUBSTRATE_MAT_RE = re.compile(
+    r"\bon\s+(?:a\s+|an\s+|the\s+)?([A-Za-z][A-Za-z0-9_-]{2,24}(?:[- ][A-Za-z0-9_-]{2,20})?)\s+(?:substrate|wafer)\b",
+    re.I,
+)
+_NAMED_STACK_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9_-]{2,24})\s+(?:optical\s+stack|bragg\s+mirror|bragg\s+reflector|"
+    r"multilayer\s+stack|thin[- ]film\s+stack|metamaterial\s+stack|optical\s+coating|mirror\s+stack)\b",
+    re.I,
+)
+
+
+def _is_known_or_generic(token: str) -> bool:
+    norm = re.sub(r"\s+", " ", token.strip().lower())
+    if not norm or norm in _KNOWN_MATERIAL_ALIASES or norm in _GENERIC_MATERIAL_WORDS:
+        return True
+    if norm.replace("-", " ") in _KNOWN_MATERIAL_ALIASES or norm.replace("_", " ") in _KNOWN_MATERIAL_ALIASES:
+        return True
+    if norm.replace("-", " ") in _GENERIC_MATERIAL_WORDS:
+        return True
+    parts = [p for p in re.split(r"[\s]+", norm) if p]
+    if len(parts) > 1:
+        if all(p in _KNOWN_MATERIAL_ALIASES or p in _GENERIC_MATERIAL_WORDS for p in parts):
+            return True
+        if parts[0] in _KNOWN_MATERIAL_ALIASES or parts[0] in _GENERIC_MATERIAL_WORDS:
+            return True
+    return False
+
+
+def check_unsupported_materials(text: str) -> None:
+    """Fail closed with REFUSED_UNSUPPORTED_MATERIAL when the directive explicitly names an unsealed material."""
+    norm = _normalize(text)
+    for m in _STACK_PAIR_RE.finditer(norm):
+        a, b = m.group(1), m.group(2)
+        pair = (a.lower(), b.lower())
+        if pair in _UNIT_SLASH_PAIRS:
+            continue
+        if _is_known_or_generic(a) and _is_known_or_generic(b):
+            continue
+        bad = a if not _is_known_or_generic(a) else b
+        _refuse("REFUSED_UNSUPPORTED_MATERIAL", f"material '{bad}' is not present in the sealed data packs")
+    for pattern in (_SUBSTRATE_MAT_RE, _NAMED_STACK_RE, _EXPLICIT_MAT_RE):
+        for m in pattern.finditer(norm):
+            cand = m.group(1).strip()
+            if not _is_known_or_generic(cand):
+                head = cand.split()[0]
+                if not _is_known_or_generic(head):
+                    _refuse("REFUSED_UNSUPPORTED_MATERIAL", f"material '{head}' is not present in the sealed data packs")
 
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -43,15 +143,21 @@ def screen_scope(text: str) -> None:
         raise ConfigError("the directive is empty")
     if _CONTROL_CHARS.search(text):
         raise ConfigError("the directive contains unsupported control characters")
+    if len(text.strip()) > 8000:
+        raise ConfigError("the task directive is longer than 8000 characters")
     lowered = text.lower()
     if m := re.search(_HARMFUL, lowered):
         _refuse("REFUSED_UNSUITABLE", f"'{m.group(0)}' is outside the civilian metamaterial scope")
     if not re.search(_IN_DOMAIN, lowered):
         _refuse("REFUSED_UNSUITABLE", "the request is not a metamaterial design or verification task")
+    if m := re.search(r"\b(?:rf\s*/\s*thz|terahertz|thz|ghz)\b", lowered):
+        _refuse("REFUSED_UNSUPPORTED_DOMAIN",
+                f"'{m.group(0)}' belongs to RF_THZ, which has no sealed reference data packs")
     if m := re.search(_OUT_OF_REGIME, lowered):
         _refuse("REFUSED_OUT_OF_REGIME",
                 f"'{m.group(0)}' needs a full-wave spatial solver; only analytical layered, homogenized and lattice "
                 "closures are certified")
+    check_unsupported_materials(text)
 
 
 def _normalize(text: str) -> str:

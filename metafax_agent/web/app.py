@@ -80,6 +80,7 @@ def create_app(config: ServerConfig, *, allowed_hosts: tuple[str, ...] = ()) -> 
                 response = _error(500, "INTERNAL_ERROR", type(exc).__name__)
         response.headers["Content-Security-Policy"] = CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         if not request.url.path.startswith("/api/") and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-cache"
