@@ -472,7 +472,7 @@ def _drive(engine: SearchEngine) -> RunOutcome:
 def run_pipeline(
     directive: str, workspace: str | Path, *, budget_usd: float, provider_factory: ProviderFactory,
     approve_assumptions: bool = False, packs_dir: str | Path | None = None, max_cycles: int = DEFAULT_MAX_CYCLES,
-    progress: Progress | None = None,
+    progress: Progress | None = None, provider_info: dict[str, Any] | None = None,
 ) -> RunOutcome:
     lock = preflight(directive)  # refusals happen before anything is created
     merkle = verify_frozen_core()
@@ -486,8 +486,10 @@ def run_pipeline(
         db.set_metadata("run", {
             "run_id": uuid.uuid4().hex, "init_lock": lock.model_dump(mode="json"), "init_lock_seal": lock.seal(),
             "data_packs_lock_seal": packs.lock_digest, "frozen_core_merkle": merkle, "max_cycles": max_cycles,
-            "packs_dir": str(packs_dir) if packs_dir else None,
+            "packs_dir": str(Path(packs_dir).resolve()) if packs_dir else None,
         })
+        if provider_info:  # saved before the first probe, so an interrupted run resumes with the same provider
+            db.set_metadata("provider", provider_info)
         budget = BudgetGovernor(db, budget_usd)
         db.set_metadata("budget", {"cap_usd": budget_usd, "settled_usd": 0.0})
         engine = SearchEngine(lock, packs, db, budget, provider_factory(budget, packs), max_cycles=max_cycles,

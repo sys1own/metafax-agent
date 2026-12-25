@@ -32,6 +32,7 @@ include = ["metafax_agent*"]
 [tool.setuptools.package-data]
 metafax_agent = [
     "pricing.json",
+    "FROZEN_CORE.lock",
     "data_packs/bundled/*",
     "data_packs/DATA_PACKS.lock",
     "sim/rust_runtime/Cargo.toml",

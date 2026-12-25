@@ -85,7 +85,7 @@ class ScriptedProvider:
         self._previous: dict[str, str] = {}
         self._last_proposal = ""
 
-    def _charge(self, model: str, prompt: str, completion: str, request: ProbeRequest) -> CallUsage:
+    def _price(self, model: str, prompt: str, completion: str) -> CallUsage:
         prompt_tok = math.ceil(len(prompt) / 3)
         shared = common_prefix(self._previous.get(model, ""), prompt) // 3
         cached = shared // 64 * 64
@@ -96,13 +96,21 @@ class ScriptedProvider:
             p = self.pricing[model]
             cost = ((prompt_tok - cached) * p.input_usd_per_mtok + cached * p.cached_input_usd_per_mtok
                     + comp * p.output_usd_per_mtok) / 1e6
-            hold = self.budget.hold(cost, role=request.role, tier=model, cycle=request.cycle, label="modeled")
-            if hold is None:
-                raise BudgetExhausted(f"modeled call of ${cost:.5f} does not fit under the cap")
-            self.budget.settle(cost, request.role, model, request.cycle, hold_id=hold, usage={
-                "prompt_tokens": prompt_tok, "cached_tokens": cached, "completion_tokens": comp, "modeled": True})
-            self.budget.release(hold)
         return CallUsage(model, prompt_tok, cached, comp, cost)
+
+    def _book(self, usages: tuple[CallUsage, ...], request: ProbeRequest) -> None:
+        """Like the live provider: reserve every stage at once, so a cycle is never half bought."""
+        if self.budget is None or self.pricing is None:
+            return
+        total = sum(u.cost_usd for u in usages)
+        hold = self.budget.hold(total, role=request.role, tier=usages[0].model, cycle=request.cycle, label="modeled")
+        if hold is None:
+            raise BudgetExhausted(f"modeled cycle of ${total:.5f} does not fit under the cap")
+        for u in usages:
+            self.budget.settle(u.cost_usd, request.role, u.model, request.cycle, hold_id=hold, usage={
+                "prompt_tokens": u.prompt_tokens, "cached_tokens": u.cached_tokens,
+                "completion_tokens": u.completion_tokens, "modeled": True})
+        self.budget.release(hold)
 
     def _choose(self, request: ProbeRequest) -> dict:
         w = request.witness
@@ -144,10 +152,13 @@ class ScriptedProvider:
         raw = json.dumps(data, sort_keys=True)
         self._last_proposal = raw
         prose = f"Scripted policy: {data['edit_operation']} on {request.target_id}."
-        usages = (self._charge("deepseek-v4-pro", request.system_a + request.block_c, prose * 8, request),
-                  self._charge("deepseek-flash", request.system_b + prose + request.stage_b_suffix, raw, request))
+        usages = (self._price("deepseek-v4-pro", request.system_a + request.block_c, prose * 8),
+                  self._price("deepseek-flash", request.system_b + prose + request.stage_b_suffix, raw))
+        self._book(usages, request)
         return ProbeResponse(prose, raw, usages)
 
     def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse:
         raw = json.dumps(self._choose(request), sort_keys=True)
-        return ProbeResponse("", raw, (self._charge("deepseek-flash", request.system_b + bad + error, raw, request),))
+        usages = (self._price("deepseek-flash", request.system_b + bad + error, raw),)
+        self._book(usages, request)
+        return ProbeResponse("", raw, usages)
