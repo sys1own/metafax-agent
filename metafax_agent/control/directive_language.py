@@ -1,6 +1,7 @@
 """Phrase-level reading of an English directive: spelled-out units, material roles and process ceilings.
 
-Used by parser version 2. Version 1 never calls it, so a workspace sealed under version 1 re-reads identically at audit.
+Used by parser version 2 and later; laminate and absorber materials only by version 3. An older version never calls what
+a newer one added, so a sealed workspace re-reads identically at audit.
 Everything here is deterministic pattern matching; nothing is guessed, and an ambiguous material is reported.
 """
 
@@ -222,3 +223,131 @@ def tolerance(text: str) -> tuple[float, str] | None:
         if m := re.search(pattern, text, re.I):
             return float(m.group(1)), m.group(2)
     return None
+
+
+# ------------------------------------------------------------------------------ laminate and absorber materials (v3)
+_LAMINATE_WORDS = (
+    ("SiO2", r"fused[- _]silica|silica(?: glass)?|fused quartz|quartz|silicon dioxide|SiO2|glass(?![- ]transition)"),
+    *((name, words) for name, words in _SOLID_WORDS if name not in ("fused_silica", "Si", "Al", "PDMS")),
+    ("Si", r"(?:poly)?silicon|(?-i:Si)"),
+    ("Al", r"alumin(?:i)?um|(?-i:Al)"),
+    ("COPPER", r"(?-i:Cu)"),
+    ("PDMS", r"PDMS(?:[- ]silicone(?: rubber| elastomer)?)?|polydimethylsiloxane"),
+    ("MgF2", r"MgF2|magnesium fluoride"),
+    ("OPTICAL_POLYMER", r"optical[- _]polymer"),
+)
+_ABSORBER_WORDS = (
+    ("MELAMINE_FOAM", r"(?:melamine|basotect)(?:[- _](?:resin|based|acoustic|open[- ]cell))*(?:[- _]foam)?"),
+    ("POLYURETHANE_FOAM", r"(?:polyurethane|(?-i:PUR?)(?=[- ]foam))(?:[- _](?:based|acoustic|open[- ]cell))*(?:[- _]foam)?"),
+    ("PRINTED_GYROID", r"(?:printed[- _])?gyroid"),
+    ("PRINTED_LABYRINTH", r"(?:printed[- _])?labyrinth(?:ine)?"),
+    ("ACRYLATE", r"acrylate"),
+)
+"""ACRYLATE is what the sealed process prints both printed absorbers from, so naming it adds no constraint."""
+_NOT_SEALED = (
+    rf"{_UNSEALED}|(?-i:SiC|PLA|ABS|PET|PTFE|PMMA|PVC|AlN|GaN|GaAs|EPS|EPDM|h-?BN)|boron nitride|alumin(?:i)?um nitride|"
+    r"gallium (?:nitride|arsenide)|germanium|carbon (?:nanotubes?|foam|black)|graphite|silver|gold|brass|bronze|iron|"
+    r"platinum|chromium|zinc|indium|invar|kovar|epoxy|FR-?4|teflon|acrylic|silicone(?: rubber| elastomer)?|neoprene|"
+    r"paraffin|mica|polyethylene|polypropylene|polystyrene|polyester|cotton|hemp|basalt|kevlar|aramid|cork|felt|"
+    r"glass[- ]?(?:wool|fib(?:er|re)s?)|fib(?:er|re)[- ]?glass|(?:mineral|rock|stone|slag)[- ]?wool|wool|"
+    r"(?:silica )?aerogels?|foams?"
+)
+_ANY_MATERIAL = "|".join(
+    [w for _, w in _LAMINATE_WORDS] + [w for _, w in _ABSORBER_WORDS] + [_NOT_SEALED]
+    + [w for _, w in _CLASS_WORDS])
+_WORD = r"(?:(?!(?:with|and|of|made|using|from|for|that|which)\b)[\w.-]+ )"
+_ARTICLE = r"(?:(?:a|an|the) )?"
+_MOUNT = (r"(?:backed (?:by|with)|mounted (?:on|to|against)|bonded (?:on)?to|attached to|fixed to|glued to|applied to|"
+          r"placed (?:on|against)|on top of|against|behind|in front of)")
+_BASE = r"(?:substrate|wafer|backing(?:[- ](?:plate|panel|wall|layer))?|back[- ]?plate)"
+_SURROUNDING = r"(?:wall|panel|plate|sheet|surface|support|frame|heat[- ]?(?:sink|spreader)|chip|die|enclosure|housing)"
+_COOLED = r"(?:chip|die|processor|electronics|photonics|device|package|module|enclosure|housing|heat[- ]?sink)s?"
+_OTHER_ROLES = (
+    rf"\b{_BASE}(?: is| of| made of| made from|:) {_ARTICLE}(?:rigid )?(?:{_ANY_MATERIAL})\b",
+    rf"\b(?:on|atop|onto|upon|over|with|{_MOUNT}) {_ARTICLE}{_WORD}{{0,3}}?{_BASE}s?\b",
+    rf"\b{_MOUNT} {_ARTICLE}(?:{_WORD}{{0,3}}?{_SURROUNDING}s?\b|(?:rigid |solid )?(?:{_ANY_MATERIAL})\b)",
+    rf"\bfor {_ARTICLE}{_WORD}{{0,3}}?{_COOLED}\b",
+    # '(?<!and )' and '(?<![/-])': in 'copper/PDMS heat sink' the heat sink is the design, not its surroundings
+    rf"(?<![/-])(?<!and )\b(?:{_ANY_MATERIAL})[- ](?:{_BASE}|backed|wall|ceiling|floor|{_COOLED})s?\b",
+    r"(?<!based )\b(?:on|atop|onto) (?:a |an |the )?(?:fused[- ]silica|silica|silicon|glass|quartz)\b",
+)
+_POROUS = r"\b(?:foams?|wool|felt|fib(?:er|re)s?|aerogels?)\b"
+"""Behind or under a sound absorber, a porous material is another absorbing layer, never a rigid backing."""
+_EXCLUDING = (r"\b(?:without|no|not(?: using| use)?|avoid(?:ing|s)?|instead of|rather than|free of|excluding|except)"
+              r"(?: (?:any|a|an|the|using|use of))* ?$")
+_CLASS_EXCLUDED = r"\b(?:(metal|polymer)[- ]free|(?:without|no|free of) (?:any )?(metal|polymer)s?\b)"
+
+
+def _refuse_material(reason: str) -> None:
+    raise PreflightRefusalError("REFUSED_UNSUPPORTED_MATERIAL", reason)
+
+
+def _named_materials(
+    text: str, table: tuple[tuple[str, str], ...], keep: str = "(?!)",
+) -> tuple[dict[str, str], dict[str, str], str]:
+    """(asked for, excluded, remaining text), each dict mapping a material to the words used, in order of mention.
+
+    Substrate, backing and surrounding-structure mentions are removed first: they are not the design material. A mention
+    matching `keep` is part of the design wherever it stands.
+    A material outside the table maps to '?words'. The longest match wins, so 'silicon carbide' is never 'silicon'.
+    """
+    for pattern in _OTHER_ROLES:
+        text = re.sub(pattern, lambda m: m.group(0) if re.search(keep, m.group(0), re.I) else " ", text, flags=re.I)
+    spans = []
+    for name, words in (*table, *((None, w) for w in (_NOT_SEALED, *(w for _, w in _LAMINATE_WORDS)))):
+        spans += [(m.start(), m.end(), name, m.group(0))
+                  for m in re.finditer(rf"(?<![A-Za-z0-9])(?:{words})(?![A-Za-z0-9])", text, re.I)]
+    taken: list[tuple[int, int, str | None, str]] = []
+    for span in sorted(spans, key=lambda s: (s[0] - s[1], s[2] is None, s[0])):  # longest, then the table's own reading
+        if not any(a < span[1] and span[0] < b for a, b, *_ in taken):
+            taken.append(span)
+    asked: dict[str, str] = {}
+    excluded: dict[str, str] = {}
+    for start, end, name, words in sorted(taken):
+        negated = re.search(_EXCLUDING, text[:start], re.I) or re.match(r"[- ]free\b", text[end:], re.I)
+        (excluded if negated else asked).setdefault(name or f"?{words.lower()}", words)
+    return asked, excluded, text
+
+
+def laminate_materials(text: str) -> tuple[str, ...]:
+    """The two constituents the directive builds a thermal laminate from, or () when it leaves them open."""
+    asked, excluded, rest = _named_materials(text, _LAMINATE_WORDS)
+    if outside := [words for name, words in asked.items() if name.startswith("?")]:
+        _refuse_material(f"'{outside[0]}' is not a dense solid in the sealed data packs, so it cannot be a laminate layer")
+    if re.search(r"\bair[- ](?:gap|layer)s?\b|\w/air\b|\bair/\w", rest, re.I):
+        _refuse_material("air is not a solid constituent; a sealed thermal laminate has two solid layers")
+    named = ", ".join(asked.values())
+    if len(asked) == 1:
+        _refuse_material(f"a thermal laminate has two constituents but the directive names only {named}; name both "
+                         "(for example 'Si/SiO2') or neither")
+    if len(asked) > 2:
+        _refuse_material(f"the directive names more than two laminate materials ({named}); a sealed laminate has two "
+                         "layers and no coating or interlayer")
+    if asked:
+        return tuple(asked)
+    default = {"COPPER": "metal", "PDMS": "polymer"}  # the reference family used when no material is named
+    gone = {name for pair in re.findall(_CLASS_EXCLUDED, rest, re.I) for name in pair if name}
+    if any(name in excluded or kind in gone for name, kind in default.items()):
+        _refuse_material("the directive excludes a constituent of the only reference laminate (copper/PDMS); name the "
+                         "two materials to use instead")
+    if m := re.search(r"\b(ceramic|all[- ](?:metal(?:lic)?|polymer(?:ic)?))\b", rest, re.I):
+        _refuse_material(f"'{m.group(1)}' rules out the reference copper/PDMS laminate; name the two materials to use")
+    return ()
+
+
+def absorber_material(text: str) -> tuple[str, ...]:
+    """The material the directive builds a sound absorber from, as a 1-tuple, or () when it leaves it open."""
+    asked, excluded, rest = _named_materials(text, _ABSORBER_WORDS, keep=_POROUS)
+    asked.pop("ACRYLATE", None)
+    if outside := [words for name, words in asked.items() if name.startswith("?") or name not in dict(_ABSORBER_WORDS)]:
+        _refuse_material(f"'{outside[0]}' has no sealed acoustic (porous-absorber) record or process")
+    if len(asked) > 1:
+        _refuse_material(f"the directive names more than one absorber material ({', '.join(asked.values())}); a sealed "
+                         "absorber is a single layer of one material")
+    if asked:
+        return tuple(asked)
+    if any(name.startswith("PRINTED_") or name == "ACRYLATE" for name in excluded):
+        _refuse_material("the directive excludes a sealed absorber without naming the one to use")
+    if m := re.search(r"\b(ceramic|metal(?:lic)?)\b", rest, re.I):
+        _refuse_material(f"no sealed acoustic record or process covers a {m.group(1).lower()} absorber")
+    return ()

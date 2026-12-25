@@ -13,7 +13,7 @@ from typing import Any
 
 from metafax_agent.composition.process_wiring import forward_state
 from metafax_agent.data_packs.loader import DataPacks
-from metafax_agent.governance.design_space import design_signature, instantiate
+from metafax_agent.governance.design_space import bind_family, design_signature, instantiate
 from metafax_agent.schemas.metair import InitLock, MetaIR
 from metafax_agent.schemas.process_state import IntervalF64, MaterialProcessState
 from metafax_agent.sim.evaluate import PhysicsReport, evaluate_physics
@@ -203,7 +203,8 @@ def _domain_entries(lock: InitLock, packs: DataPacks) -> list[dict[str, Any]]:
     names = {t.name for t in lock.targets}
     compatible = {"e_star_gpa": "e_star_rel", "k_perp": "k_par"}
     wanted = names | {compatible.get(n, n) for n in names}
-    return [d for d in packs.dags if d["physics_domain"] == lock.physics_domain and d["property_name"] in wanted]
+    return [bound for d in packs.dags if d["physics_domain"] == lock.physics_domain and d["property_name"] in wanted
+            if (bound := bind_family(d, lock)) is not None]
 
 
 def reverse_engine_a(lock: InitLock, packs: DataPacks, k: int = 5) -> list[tuple[dict[str, Any], int, float]]:
