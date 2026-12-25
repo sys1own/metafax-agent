@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,12 +32,12 @@ from metafax_agent.governance.bidirectional_frontier import (
     reverse_node_state,
     seed_families,
 )
-from metafax_agent.governance.budget_governor import ROLE_CERTIFY, ROLE_SEARCH, BudgetGovernor
+from metafax_agent.governance.budget_governor import ROLE_CERTIFY, ROLE_SEARCH, BudgetGovernor, usage_totals
 from metafax_agent.governance.design_space import SchemaFriction, apply_proposal, instantiate, tunable_parameters
 from metafax_agent.governance.progress_functional import ProgressLedger
 from metafax_agent.governance.refutation_ledger import RefutationLedger
 from metafax_agent.schemas.certificates import RefutationCertificate, load_certificate
-from metafax_agent.schemas.errors import BudgetExhausted, ConfigError, ProviderError, SealingError
+from metafax_agent.schemas.errors import BudgetExhausted, ConfigError, MetafaxError, ProviderError, SealingError
 from metafax_agent.schemas.exit_codes import VERDICT_EXIT
 from metafax_agent.schemas.metair import InitLock, MetaIR
 from metafax_agent.schemas.search import BridgeEdge, DualFrontierNode, FrontierGapWitness
@@ -44,6 +45,7 @@ from metafax_agent.sim.pareto import bragg_frontier
 from metafax_agent.sim.parity_32pt import run_parity
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 from metafax_agent.storage.state_db import StateDB
+from metafax_agent.storage.workspace_lock import WorkspaceBusy, workspace_lock
 
 STATE_DB_NAME = "state.db"
 DIRECTIVE_NAME = "directive.txt"
@@ -54,8 +56,12 @@ TERMINAL = {
     "GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED", "FRONTIER_EXHAUSTED_CERTIFIED",
     "DEFINITIVE_INFEASIBILITY_CERTIFIED", "STALLED_CIRCUIT_BREAKER",
 }
+OPERATOR_VERDICTS = {"PAUSE": "PAUSED_BY_OPERATOR", "STOP": "STOPPED_BY_OPERATOR"}
 ProviderFactory = Callable[[BudgetGovernor, DataPacks], Provider]
 Progress = Callable[[str], None]
+EventSink = Callable[[str, dict[str, Any]], None]
+Control = Callable[[], "str | None"]
+"""Polled between cycles; returns "PAUSE", "STOP" or None."""
 
 
 @dataclass
@@ -66,40 +72,86 @@ class RunOutcome:
     """The persisted, JSON-safe outcome record the dossier is rendered from."""
 
 
+def operator_prior(op: Any) -> str:
+    parts = [f"T_process={op.t_process_k:g} K"]
+    if op.d_min_nm is not None:
+        parts.append(f"d_min={op.d_min_nm:g} nm, overhang={op.overhang_deg or 0:g} deg")
+    if op.thickness_tol_nm or op.thickness_tol_rel or op.feature_tol_nm:
+        parts.append(f"tolerance={op.thickness_tol_nm or op.feature_tol_nm:g} nm, {op.thickness_tol_rel:g} rel")
+    if op.etchants:
+        parts.append(f"etchants={','.join(op.etchants)}")
+    return f"EMPIRICAL_PRIOR operator {op.operator_id}: {'; '.join(parts)}"
+
+
+def material_priors(material: str, domain: str, packs: DataPacks) -> set[str]:
+    out = set()
+    if material in packs.solids:
+        out.add(f"EMPIRICAL_PRIOR material {material}: T_ceiling={packs.t_ceiling(material):g} K (data pack)")
+    if domain == "OPTICAL" and material in packs.optical:
+        out.add(f"EMPIRICAL_PRIOR optical constants of {material} (data pack)")
+    if material in packs.jca:
+        out.add(f"EMPIRICAL_PRIOR JCA acoustic parameters of {material} (data pack)")
+    return out
+
+
 def assumptions_for(ir: MetaIR, packs: DataPacks) -> set[str]:
     """Every empirical prior a design's verdict rests on."""
-    out = set()
-    for step in ir.process:
-        op = packs.operator(step.operator_id)
-        parts = [f"T_process={op.t_process_k:g} K"]
-        if op.d_min_nm is not None:
-            parts.append(f"d_min={op.d_min_nm:g} nm, overhang={op.overhang_deg or 0:g} deg")
-        if op.thickness_tol_nm or op.thickness_tol_rel or op.feature_tol_nm:
-            parts.append(f"tolerance={op.thickness_tol_nm or op.feature_tol_nm:g} nm, {op.thickness_tol_rel:g} rel")
-        if op.etchants:
-            parts.append(f"etchants={','.join(op.etchants)}")
-        out.add(f"EMPIRICAL_PRIOR operator {op.operator_id}: {'; '.join(parts)}")
+    out = {operator_prior(packs.operator(step.operator_id)) for step in ir.process}
     materials = {x.material for x in ir.layers}
     if ir.lattice:
         materials.add(ir.lattice.material)
     if ir.laminate:
         materials.update(ir.laminate.materials)
     for material in materials:
-        if material in packs.solids:
-            out.add(f"EMPIRICAL_PRIOR material {material}: T_ceiling={packs.t_ceiling(material):g} K (data pack)")
-        if ir.physics_domain == "OPTICAL" and material in packs.optical:
-            out.add(f"EMPIRICAL_PRIOR optical constants of {material} (data pack)")
-        if material in packs.jca:
-            out.add(f"EMPIRICAL_PRIOR JCA acoustic parameters of {material} (data pack)")
+        out |= material_priors(material, ir.physics_domain, packs)
     return out
+
+
+def preview_assumptions(lock: InitLock, packs: DataPacks) -> list[str]:
+    """The priors a run would rest on: every seed family plus each operator its verified levers offer. Zero tokens."""
+    evaluate = Evaluator(lock, packs)
+    out: set[str] = set()
+    for entry in seed_families(lock, packs):
+        try:
+            ir = instantiate(entry, lock, packs)
+        except (SchemaFriction, ValidationError):
+            continue
+        ev = evaluate(ir)
+        out |= assumptions_for(ir, packs)
+        if ev.certified:
+            continue
+        for lever in feedback.levers_for(ir, lock, packs, ev):
+            for candidate in lever.allow_listed_candidates:
+                op = packs.operators.get(candidate)
+                if op is None:
+                    continue
+                out.add(operator_prior(op))
+                if op.deposits_material:
+                    out |= material_priors(op.deposits_material, ir.physics_domain, packs)
+    return sorted(out)
+
+
+def pareto_points(lock: InitLock, packs: DataPacks) -> list[dict[str, Any]]:
+    """NSGA-II frontier of the quarter-wave Bragg family for this lock (zero tokens)."""
+    if not (lock.physics_domain == "OPTICAL" and lock.named_architecture == "bragg" and lock.band_lo is not None):
+        return []
+    tools = ["PECVD_TIO2_620K", "PEALD_TIO2_343K", "IBSD_TIO2_350K"]
+    if any(x.material in ("OPTICAL_POLYMER",) for x in lock.existing_layers):
+        tools = tools[1:]
+    points = bragg_frontier(packs, (lock.band_lo, lock.band_hi), tools)
+    return [{"n_pairs": p.n_pairs, "tool": p.tool, "worst_reflectance": p.worst_reflectance, "steps": p.steps,
+             "t_peak_k": p.t_peak_k, "tolerance_sensitivity": p.tolerance_sensitivity} for p in points]
 
 
 class SearchEngine:
     def __init__(
         self, lock: InitLock, packs: DataPacks, db: StateDB, budget: BudgetGovernor, provider: Provider | None, *,
         cache: dict[str, Evaluation] | None = None, max_cycles: int = DEFAULT_MAX_CYCLES, progress: Progress | None = None,
-        state: dict[str, Any] | None = None,
+        state: dict[str, Any] | None = None, on_event: EventSink | None = None, control: Control | None = None,
+        approved_priors: list[str] | None = None,
     ) -> None:
+        self.on_event = on_event or (lambda _kind, _data: None)
+        self.control = control or (lambda: None)
         self.lock, self.packs, self.db, self.budget, self.provider = lock, packs, db, budget, provider
         self.max_cycles = max_cycles
         self.say = progress or (lambda _msg: None)
@@ -126,6 +178,10 @@ class SearchEngine:
         self.schema_frictions: int = state.get("schema_frictions", 0)
         self.wasted_calls: int = state.get("wasted_calls", 0)
         self.last_witness: dict[str, Any] | None = state.get("last_witness")
+        self.witnesses: list[dict[str, Any]] = state.get("witnesses", [])
+        stored = state.get("approved_priors")
+        priors = approved_priors if approved_priors is not None else stored
+        self.approved_priors: set[str] | None = None if priors is None else set(priors) | set(stored or [])
 
     # ---------------------------------------------------------------- state
     def snapshot(self) -> dict[str, Any]:
@@ -137,7 +193,8 @@ class SearchEngine:
             "signatures": sorted(self.ledger.signatures), "rung0_hits": self.ledger.rung0_hits, "note": self.note,
             "rollover_pending": self.rollover_pending, "cycle_log": self.cycle_log,
             "schema_frictions": self.schema_frictions, "wasted_calls": self.wasted_calls,
-            "last_witness": self.last_witness,
+            "last_witness": self.last_witness, "witnesses": self.witnesses,
+            "approved_priors": None if self.approved_priors is None else sorted(self.approved_priors),
         }
 
     def checkpoint(self) -> None:
@@ -159,6 +216,8 @@ class SearchEngine:
             certificate = load_certificate({**data, "causal_scope": "SUBSPACE_EXCLUDED"})
         operators = [s.operator_id for s in branch_ir.process]
         if self.ledger.add(certificate, operators, tunable_parameters(branch_ir, self.lock)):
+            self.on_event("certificate", {"cert_kind": certificate.cert_kind, "family_id": certificate.family_id,
+                                          "causal_brief": certificate.causal_brief, "cycle": self.cycle})
             return certificate.pruned_volume_fraction
         return None
 
@@ -188,12 +247,26 @@ class SearchEngine:
         if cell is not None:
             self.db.upsert_cell(cell, forward_id, {"family_id": family, "distance": ev.distance})
 
+    def telemetry(self, *, family_id: str = "", delta_p: float = 0.0, zero_reason: str | None = None) -> None:
+        """One structured snapshot of the search for live displays. Display only; nothing reads it back."""
+        open_branches = [b for b in self.branches.values() if b.status != "PRUNED_SUBSPACE"] or list(self.branches.values())
+        branch = self.branches.get(family_id)
+        self.on_event("telemetry", {
+            "cycle": self.cycle, "mode": self.meta.mode, "family_id": family_id,
+            "status": branch.status if branch else "",
+            "d_min": min((b.distance for b in open_branches), default=None), "delta_p": delta_p,
+            "zero_reason": zero_reason, "cache_hit_ratio": usage_totals(self.db)["cache_hit_ratio"],
+            "spent_usd": self.db.billing_total_usd(), "cap_usd": self.budget.cap_usd,
+        })
+
     # ---------------------------------------------------------------- seeding
     def seed(self) -> str | None:
         """Cycle 0, zero LLM. Returns a terminal verdict if one is already decided."""
         bound = prove_physical_infeasibility(self.lock, self.packs)
         if bound is not None:
             self.ledger.add(bound)
+            self.on_event("certificate", {"cert_kind": bound.cert_kind, "family_id": bound.family_id,
+                                          "causal_brief": bound.causal_brief, "cycle": 0})
             self.seeded = True
             return "DEFINITIVE_INFEASIBILITY_CERTIFIED"
         refutations: list[tuple[str, float]] = []
@@ -222,6 +295,7 @@ class SearchEngine:
                         refutations.append((branch.family_id, volume))
             self.branches[branch.family_id] = branch
             self.say(f"cycle 0 seed {branch.family_id}: {branch.status}, d={ev.distance:.4f}")
+            self.telemetry(family_id=branch.family_id)
         if not self.branches:
             raise ConfigError(f"no reference family covers this {self.lock.physics_domain.lower()} target")
         open_d = [b.distance for b in self.branches.values() if b.status != "PRUNED_SUBSPACE"]
@@ -260,15 +334,7 @@ class SearchEngine:
         }
 
     def _pareto(self) -> list[dict[str, Any]]:
-        lock = self.lock
-        if not (lock.pareto and lock.physics_domain == "OPTICAL" and lock.named_architecture == "bragg"):
-            return []
-        tools = ["PECVD_TIO2_620K", "PEALD_TIO2_343K", "IBSD_TIO2_350K"]
-        if any(x.material in ("OPTICAL_POLYMER",) for x in lock.existing_layers):
-            tools = tools[1:]
-        points = bragg_frontier(self.packs, (lock.band_lo, lock.band_hi), tools)
-        return [{"n_pairs": p.n_pairs, "tool": p.tool, "worst_reflectance": p.worst_reflectance, "steps": p.steps,
-                 "t_peak_k": p.t_peak_k, "tolerance_sensitivity": p.tolerance_sensitivity} for p in points]
+        return pareto_points(self.lock, self.packs) if self.lock.pareto else []
 
     # ---------------------------------------------------------------- one probe cycle
     def _witness(self, branch: Branch, ev: Evaluation) -> FrontierGapWitness:
@@ -281,6 +347,8 @@ class SearchEngine:
         ev = self.evaluate(branch.ir)
         witness = self._witness(branch, ev)
         self.last_witness = witness.model_dump(mode="json")
+        self.witnesses.append({"cycle": self.cycle, "family_id": family, "witness": self.last_witness})
+        self.on_event("witness", self.witnesses[-1])
         force = self.rollover_pending
         self.compiler.maybe_rollover(self.cycle, force, self.branches, self.ledger, sorted(self.assumptions))
         self.rollover_pending = False
@@ -374,6 +442,7 @@ class SearchEngine:
         self.cycle_log.append(entry)
         self.say(f"cycle {self.cycle} {family}: d={branch.distance:.4f} {branch.status} ΔP={receipt.total:.3f} "
                  f"{zero or ''}".rstrip())
+        self.telemetry(family_id=family, delta_p=receipt.total, zero_reason=zero)
 
     # ---------------------------------------------------------------- run
     def run(self) -> RunOutcome:
@@ -382,14 +451,28 @@ class SearchEngine:
             self.checkpoint()
             if verdict:
                 return self.finish(verdict)
+        if not self.approved and self.approved_priors is not None and self.assumptions <= self.approved_priors:
+            self.approved = True
         if not self.approved:
             self.checkpoint()
-            return self.finish(PAUSED, note="approve the empirical priors with --approve-assumptions to continue")
+            return self.finish(PAUSED, note="approve the empirical priors with --approve-assumptions to continue",
+                               pending=sorted(self.assumptions - (self.approved_priors or set())))
         failures = 0
         while True:
+            signal = self.control()
+            if signal in OPERATOR_VERDICTS:
+                self.checkpoint()
+                return self.finish(OPERATOR_VERDICTS[signal], note="stopped between cycles; resume continues from here")
             certified = [b for b in self.branches.values() if b.status == "CERTIFIED"]
             if certified:
                 best = max(certified, key=lambda b: (b.tol_margin, b.family_id))
+                if self.approved_priors is not None:  # an explicit ledger was approved: nothing outside it certifies
+                    pending = sorted(assumptions_for(best.ir, self.packs) - self.approved_priors)
+                    if pending:
+                        self.approved = False
+                        self.checkpoint()
+                        return self.finish(PAUSED, note="the certifying design rests on priors outside the approved ledger",
+                                           pending=pending)
                 record = self.verify_end_to_end(best)
                 if record is None:
                     best.status = "EXHAUSTED"
@@ -443,7 +526,7 @@ class SearchEngine:
 
     def finish(
         self, verdict: str, *, certified: dict[str, Any] | None = None, pareto: list[dict[str, Any]] | None = None,
-        note: str = "",
+        note: str = "", pending: list[str] | None = None,
     ) -> RunOutcome:
         record = {
             "verdict": verdict, "exit_code": int(VERDICT_EXIT[verdict]), "note": note, "cycles": self.cycle,
@@ -455,7 +538,7 @@ class SearchEngine:
             "certificates": [e.certificate.model_dump(mode="json") for _, e in sorted(self.ledger.entries.items())],
             "cycle_log": self.cycle_log, "progress_total": self.progress.total(), "rung0_hits": self.ledger.rung0_hits,
             "schema_frictions": self.schema_frictions, "epoch_rollovers": self.compiler.rollovers,
-            "last_witness": self.last_witness,
+            "last_witness": self.last_witness, "witnesses": self.witnesses, "pending_assumptions": pending or [],
         }
         self.db.set_metadata("outcome", record)
         self.say(f"{verdict} (exit {record['exit_code']})")
@@ -472,7 +555,8 @@ def _drive(engine: SearchEngine) -> RunOutcome:
 def run_pipeline(
     directive: str, workspace: str | Path, *, budget_usd: float, provider_factory: ProviderFactory,
     approve_assumptions: bool = False, packs_dir: str | Path | None = None, max_cycles: int = DEFAULT_MAX_CYCLES,
-    progress: Progress | None = None, provider_info: dict[str, Any] | None = None,
+    progress: Progress | None = None, provider_info: dict[str, Any] | None = None, on_event: EventSink | None = None,
+    control: Control | None = None, approved_priors: list[str] | None = None,
 ) -> RunOutcome:
     lock = preflight(directive)  # refusals happen before anything is created
     merkle = verify_frozen_core()
@@ -481,6 +565,28 @@ def run_pipeline(
     if (root / STATE_DB_NAME).exists():
         raise ConfigError(f"{root} already holds a run; use `metafax resume` or a new workspace")
     root.mkdir(parents=True, exist_ok=True)
+    with _exclusive(root):
+        return _start(directive, root, lock, merkle, packs, budget_usd, provider_factory, approve_assumptions, packs_dir,
+                      max_cycles, progress, provider_info, on_event, control, approved_priors)
+
+
+@contextmanager
+def _exclusive(root: Path) -> Iterator[None]:
+    try:
+        with workspace_lock(root):
+            yield
+    except WorkspaceBusy as exc:
+        raise MetafaxError(str(exc)) from exc
+
+
+def _start(
+    directive: str, root: Path, lock: InitLock, merkle: str, packs: DataPacks, budget_usd: float,
+    provider_factory: ProviderFactory, approve_assumptions: bool, packs_dir: str | Path | None, max_cycles: int,
+    progress: Progress | None, provider_info: dict[str, Any] | None, on_event: EventSink | None,
+    control: Control | None, approved_priors: list[str] | None,
+) -> RunOutcome:
+    if (root / STATE_DB_NAME).exists():  # re-checked under the lock
+        raise ConfigError(f"{root} already holds a run; use `metafax resume` or a new workspace")
     (root / DIRECTIVE_NAME).write_text(directive.rstrip("\n") + "\n", encoding="utf-8")
     with StateDB(root / STATE_DB_NAME) as db:
         db.set_metadata("run", {
@@ -493,7 +599,7 @@ def run_pipeline(
         budget = BudgetGovernor(db, budget_usd)
         db.set_metadata("budget", {"cap_usd": budget_usd, "settled_usd": 0.0})
         engine = SearchEngine(lock, packs, db, budget, provider_factory(budget, packs), max_cycles=max_cycles,
-                              progress=progress)
+                              progress=progress, on_event=on_event, control=control, approved_priors=approved_priors)
         engine.approved = approve_assumptions
         return _drive(engine)
 
@@ -501,12 +607,13 @@ def run_pipeline(
 def resume_pipeline(
     workspace: str | Path, *, provider_factory: ProviderFactory, approve_assumptions: bool = False,
     budget_usd: float | None = None, packs_dir: str | Path | None = None, progress: Progress | None = None,
+    on_event: EventSink | None = None, control: Control | None = None, approved_priors: list[str] | None = None,
 ) -> RunOutcome:
     root = Path(workspace)
     if not (root / STATE_DB_NAME).exists():
         raise ConfigError(f"no run found in {root}")
     merkle = verify_frozen_core()
-    with StateDB(root / STATE_DB_NAME) as db:
+    with _exclusive(root), StateDB(root / STATE_DB_NAME) as db:
         failures = db.verify_integrity()
         if failures:
             raise SealingError("; ".join(failures[:3]))
@@ -524,6 +631,11 @@ def resume_pipeline(
         checkpoint = db.latest_checkpoint()
         engine = SearchEngine(
             lock, packs, db, budget, provider_factory(budget, packs), max_cycles=run["max_cycles"], progress=progress,
-            state=checkpoint["payload"] if checkpoint else None)
-        engine.approved = engine.approved or approve_assumptions
+            state=checkpoint["payload"] if checkpoint else None, on_event=on_event, control=control,
+            approved_priors=approved_priors)
+        if approve_assumptions:  # the operator has now seen and accepted the ledger as it stands
+            engine.approved = True
+            if engine.approved_priors is not None:
+                engine.approved_priors |= set(previous["assumptions"] if previous else engine.assumptions)
+                engine.approved_priors |= set((previous or {}).get("pending_assumptions", []))
         return _drive(engine)

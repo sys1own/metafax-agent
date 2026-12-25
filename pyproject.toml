@@ -15,6 +15,8 @@ dependencies = [
     "z3-solver>=4.12",
     "click>=8.1",
     "httpx>=0.27",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
@@ -42,6 +44,10 @@ metafax_agent = [
     "hypo_verify/_native/Cargo.toml",
     "hypo_verify/_native/src/*.rs",
     "hypo_verify/_native/src/solvers/*.rs",
+    "static/*",
+    "static/vendor/*",
+    "static/vendor/katex/*",
+    "static/vendor/katex/fonts/*",
 ]
 
 [tool.pytest.ini_options]

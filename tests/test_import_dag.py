@@ -21,6 +21,8 @@ PACKAGE_LAYER: dict[str, int] = {
     "governance": 3,
     "control": 4,
     "docs_writer": 5,
+    "service": 5,
+    "web": 5,
     "cli": 5,
 }
 

@@ -3,52 +3,29 @@
 from __future__ import annotations
 
 import sys
+import threading
+import webbrowser
 from pathlib import Path
 from typing import Any
 
 import click
 
-from metafax_agent.control.deepseek_provider import DeepSeekProvider, load_pricing
+from metafax_agent.control.deepseek_provider import LazyDeepSeek, load_pricing
 from metafax_agent.control.live_pipeline import DEFAULT_MAX_CYCLES, resume_pipeline, run_pipeline
-from metafax_agent.control.llm_two_stage import ProbeRequest, ProbeResponse, ScriptedProvider
+from metafax_agent.control.llm_two_stage import ScriptedProvider
+from metafax_agent.control.probe import probe_design
 from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.docs_writer.audit import audit_workspace, require_workspace
 from metafax_agent.docs_writer.process_spec import write_spec
 from metafax_agent.docs_writer.progress_log import append_log
 from metafax_agent.docs_writer.synthesis_dossier import DOSSIER_NAME, STATE_DB_NAME, publish
 from metafax_agent.governance.budget_governor import usage_totals
-from metafax_agent.governance.design_space import apply_proposal, tunable_parameters
 from metafax_agent.schemas.errors import ConfigError, MetafaxError
 from metafax_agent.schemas.exit_codes import MetafaxExitCode
-from metafax_agent.schemas.metair import InitLock, MetaIR
-from metafax_agent.schemas.search import LocalProbeProposal
-from metafax_agent.sim.evaluate import evaluate_physics
-from metafax_agent.sim.process_dag import verify_process
+from metafax_agent.service.config import ServerConfig, max_run_usd_from_env
 from metafax_agent.storage.state_db import StateDB
 
 PROVIDERS = ("deepseek", "scripted")
-
-
-class LazyDeepSeek:
-    """Build the live client at the first probe, so zero-token verdicts need no API key."""
-
-    name = "deepseek"
-
-    def __init__(self, budget: Any, pricing: str | None) -> None:
-        self._args = (budget, pricing)
-        self._client: DeepSeekProvider | None = None
-
-    def _get(self) -> DeepSeekProvider:
-        if self._client is None:
-            budget, pricing = self._args
-            self._client = DeepSeekProvider(budget, pricing_path=pricing, progress=_say)
-        return self._client
-
-    def propose(self, request: ProbeRequest) -> ProbeResponse:
-        return self._get().propose(request)
-
-    def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse:
-        return self._get().repair(request, bad, error)
 
 
 def _say(message: str) -> None:
@@ -58,7 +35,7 @@ def _say(message: str) -> None:
 def _factory(provider: str, pricing: str | None):
     if provider == "scripted":  # costs are modeled from pricing.json so budget governance runs offline
         return lambda budget, packs: ScriptedProvider(packs, budget, load_pricing(pricing).models)
-    return lambda budget, _packs: LazyDeepSeek(budget, pricing)
+    return lambda budget, _packs: LazyDeepSeek(budget, pricing, progress=_say)
 
 
 def _read_directive(value: str) -> str:
@@ -169,41 +146,28 @@ def probe(workspace, settings, operators, tolerance_nm, tolerance_rel) -> None:
         record, run_meta = db.get_metadata("outcome"), db.get_metadata("run")
     if not record["certified"]:
         raise ConfigError(f"no certified design to probe (verdict {record['verdict']})")
-    packs = DataPacks(run_meta.get("packs_dir"))
-    lock = InitLock.model_validate(run_meta["init_lock"])
-    ir = MetaIR.model_validate(record["certified"]["ir"])
-    base = {"proposal_id": "probe", "target_kind": "NEAR_FEASIBLE_BRANCH", "target_id": "probe",
-            "expected_gap_axis_closed": "TOLERANCE_MARGIN_GAP", "falsifiable_prediction": "what-if"}
-    try:
-        if operators:
-            ir = apply_proposal(ir, LocalProbeProposal(
-                **base, edit_operation="SUBSTITUTE_OPERATOR", new_operator_ids=operators), lock, packs)
-        for item in settings:
-            name, _, value = item.partition("=")
-            current = tunable_parameters(ir, lock)
-            if name not in current or not value:
-                raise ConfigError(f"'{item}': tunable parameters are {sorted(current)}")
-            ir = apply_proposal(ir, LocalProbeProposal(
-                **base, edit_operation="TUNE_UNIT_CELL_PARAMS",
-                parameter_deltas={name: float(value) - current[name]}), lock, packs)
-    except MetafaxError:
-        raise
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from exc
-    overrides = {k: v for k, v in (("tol_abs_nm", tolerance_nm), ("tol_rel", tolerance_rel)) if v is not None}
-    probe_lock = InitLock.model_validate({**lock.model_dump(), **overrides})
-    process, physics = verify_process(ir, packs), evaluate_physics(ir, probe_lock, packs)
-    certified = process.status == "FEASIBLE" and physics.status == "CERTIFIED"
-    click.echo(f"probe: {'CERTIFIES' if certified else 'DOES NOT CERTIFY'} (zero tokens, nothing written)")
-    click.echo(f"process: {process.status} peak {process.t_peak_k:g} K")
-    for conflict in process.conflicts[:4]:
-        click.echo(f"conflict: {conflict.name} required {conflict.required:g} achievable {conflict.achievable:g}")
-    for r in physics.results:
-        bound = "-" if r.certified_bound is None else f"{r.certified_bound:.6f}"
-        click.echo(f"{r.name}: {r.status} nominal {r.nominal:.6f} bound {bound} required {r.comparator} {r.threshold:g}")
-    if physics.certificate is not None:
-        click.echo(f"reason: {physics.certificate.causal_brief}")
-    sys.exit(0 if certified else int(MetafaxExitCode.INCONCLUSIVE_OR_RUNTIME))
+    changes: dict[str, float] = {}
+    for item in settings:
+        name, _, value = item.partition("=")
+        try:
+            changes[name] = float(value)
+        except ValueError as exc:
+            raise ConfigError(f"'{item}': use NAME=NUMBER") from exc
+    report = probe_design(
+        record["certified"]["ir"], run_meta["init_lock"], DataPacks(run_meta.get("packs_dir")), settings=changes,
+        operators=list(operators), tol_abs_nm=tolerance_nm, tol_rel=tolerance_rel)
+    click.echo(f"probe: {'CERTIFIES' if report['certifies'] else 'DOES NOT CERTIFY'} (zero tokens, nothing written)")
+    click.echo(f"domain: {report['domain_status']}")
+    click.echo(f"process: {report['process']['status']} peak {report['process']['t_peak_k']:g} K")
+    for conflict in report["process"]["conflicts"]:
+        click.echo(f"conflict: {conflict['name']} required {conflict['required']:g} achievable {conflict['achievable']:g}")
+    for r in report["results"]:
+        bound = "-" if r["certified_bound"] is None else f"{r['certified_bound']:.6f}"
+        click.echo(f"{r['name']}: {r['status']} nominal {r['nominal']:.6f} bound {bound} "
+                   f"required {r['comparator']} {r['threshold']:g}")
+    if report["reason"]:
+        click.echo(f"reason: {report['reason']}")
+    sys.exit(0 if report["certifies"] else int(MetafaxExitCode.INCONCLUSIVE_OR_RUNTIME))
 
 
 @cli.command()
@@ -212,6 +176,32 @@ def spec(workspace) -> None:
     """Write or refresh the unsealed PROCESS_SPEC.md."""
     require_workspace(workspace)
     click.echo(f"wrote {write_spec(workspace)} (unsealed)")
+
+
+@cli.command()
+@click.option("--projects-dir", default="./metafax_projects", show_default=True, type=click.Path(file_okay=False))
+@click.option("--provider", type=click.Choice(PROVIDERS), default="deepseek", show_default=True)
+@click.option("--pricing", type=click.Path(exists=True, dir_okay=False), help="Alternative pricing.json.")
+@click.option("--packs", type=click.Path(exists=True, file_okay=False), help="Alternative sealed data pack directory.")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8000, show_default=True, type=click.IntRange(0, 65535))
+@click.option("--open", "open_browser", is_flag=True, help="Open the workspace in the default browser.")
+def serve(projects_dir, provider, pricing, packs, host, port, open_browser) -> None:
+    """Start the local web workspace."""
+    import uvicorn
+
+    from metafax_agent.web.app import create_app
+
+    config = ServerConfig(Path(projects_dir), provider=provider, pricing=pricing, packs_dir=packs,
+                          max_run_usd=max_run_usd_from_env())
+    app = create_app(config, allowed_hosts=(host,))
+    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/"
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        click.echo("warning: the workspace has no authentication; anyone who can reach this address can spend money", err=True)
+    click.echo(f"Metafax workspace on {url} (run cap ${config.max_run_usd:.2f}, provider {provider})", err=True)
+    if open_browser:
+        threading.Timer(1.0, webbrowser.open, (url,)).start()
+    uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=3)
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -1,6 +1,6 @@
 """Role-aware BudgetGovernor: hard USD cap, 12.5% Protected Closing Reserve, atomic holds, hash-chained billing.
 
-Transferred from biofax-agent. Every outbound metered call is preceded by a persisted HOLD row carrying its
+Carried over from the sister verification agent. Every outbound metered call is preceded by a persisted HOLD row carrying its
 worst-case cost; the hold is closed by a RELEASE row once the calls are settled. A hold still open when a governor
 reopens the ledger (crash mid-flight) is booked at its worst case, so provider charges can never go missing.
 """

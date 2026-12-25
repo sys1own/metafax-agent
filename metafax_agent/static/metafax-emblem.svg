@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1352 806" role="img" aria-labelledby="t">
+  <title id="t">Metafax-Agent emblem</title>
+  <defs>
+    <linearGradient id="hex" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1FD1BC"/>
+      <stop offset="1" stop-color="#33D0B8"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-width="47" stroke-miterlimit="6">
+    <path stroke="#46566C" d="M240 26 L33 405 L240 780 M1112 26 L1320 405 L1112 780"/>
+    <path stroke="#C3D1E1" d="M352 26 L144 405 L352 780 M998 26 L1208 405 L998 780"/>
+    <path stroke="#46566C" d="M462 26 L294 328 M294 484 L462 780 M890 26 L1058 328 M1058 484 L890 780"/>
+  </g>
+  <path fill="#38B7F7" d="M57 405 L71 380 H420 V432 H71 Z M1297 405 L1283 380 H934 V432 H1283 Z"/>
+  <path fill="url(#hex)" stroke="url(#hex)" stroke-width="28" stroke-linejoin="round" d="M677 114 L924 257 V548 L677 693 L429 548 V257 Z"/>
+  <g stroke="#E9EEF6" stroke-width="24" fill="none">
+    <path d="M677 208 L843 307 V502 L677 600 L510 502 V307 Z M677 208 V600 M510 307 L843 502 M843 307 L510 502"/>
+  </g>
+  <g fill="#E9EEF6">
+    <circle cx="677" cy="208" r="31"/><circle cx="843" cy="307" r="31"/><circle cx="843" cy="502" r="31"/>
+    <circle cx="677" cy="600" r="31"/><circle cx="510" cy="502" r="31"/><circle cx="510" cy="307" r="31"/>
+    <circle cx="677" cy="405" r="31"/>
+  </g>
+</svg>

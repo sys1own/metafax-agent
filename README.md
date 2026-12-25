@@ -1,6 +1,8 @@
-# Metafax-Agent
+<h2 align="left">
+  <img src="metafax_agent/static/metafax-emblem.svg" width="72" valign="middle" alt="Metafax-Agent Emblem">&nbsp;&nbsp;Metafax-Agent
+</h2>
 
-Metafax-Agent is a local, offline-first command-line workspace for designing and checking architected metamaterials and the fabrication process sequences that would build them. A language model may propose edits to a design. It never decides whether a design passes: that is done by deterministic physics closures, interval arithmetic and constraint solvers in this repository.
+Metafax-Agent is a local, offline-first workspace, on the command line and in the browser, for designing and checking architected metamaterials and the fabrication process sequences that would build them. A language model may propose edits to a design. It never decides whether a design passes: that is done by deterministic physics closures, interval arithmetic and constraint solvers in this repository.
 
 ---
 
@@ -113,6 +115,7 @@ metafax resume --workspace runs/bragg-live --approve-assumptions
 | `metafax status --workspace DIR` | Last checkpoint, spend and cache hit ratio |
 | `metafax probe --workspace DIR --set NAME=VALUE --tolerance-nm N` | Free what-if on a certified design; requires a clean audit and writes nothing |
 | `metafax spec --workspace DIR` | Write or refresh the unsealed `PROCESS_SPEC.md` |
+| `metafax serve --projects-dir DIR` | Start the local web workspace (section 6) |
 
 A directive may be plain English or a JSON object in the `InitLock` form (see `metafax_agent/schemas/metair.py`). The English reader is pattern-based: it extracts quantities it can read unambiguously and reports what is missing rather than guessing.
 
@@ -133,7 +136,45 @@ Prices used for budgeting are in `metafax_agent/pricing.json`. Check them agains
 
 ---
 
-## 6. Repository layout
+## 6. Web workspace
+
+```bash
+metafax serve --projects-dir metafax_projects --open
+```
+
+The server listens on `http://127.0.0.1:8000/`. Options: `--provider deepseek` or `scripted` (offline, nothing is charged), `--pricing FILE`, `--packs DIR`, `--host`, `--port`. Each run is capped at 0.75 USD unless `METAFAX_WEB_MAX_RUN_USD` says otherwise; a smaller cap can be set per run in the composer.
+
+The workspace has **no authentication**. Keep it on localhost. It serves every script, style and font itself, under a strict content security policy, and needs no build step.
+
+### Starting a run
+
+- **Run Verification** runs the directive with any structured fields you filled in (entry mode, physics domain, substrate, thermal ceiling, tolerance, budget). A field may add a requirement the directive left open; it may never contradict one. If the certifying design would rest on empirical priors, the run stops and lists them for approval.
+- **Plan with Flash** asks the fast model to restate the task, ask clarifying questions and list every assumption. It costs money but never runs anything. **Approve Assumptions & Run** then approves exactly the list you saw. Editing any composer field afterwards discards that approval.
+- Out-of-scope requests are refused for free, before a project is created.
+
+### While it runs
+
+The deck at the top shows the six search modes, the gap between the forward and reverse frontiers (zero means they have met), progress per cycle, prompt cache hit ratio, elapsed time, spend against the cap, and Pause and Stop. The processing log streams over server-sent events and survives a page reload without duplicated lines.
+
+### Inspector tabs
+
+| Tab | Content |
+|---|---|
+| Synthesis Dossier | The sealed dossier, its certified statement and the fabrication sequence as a flow of process steps |
+| Process Spec | The unsealed build notes, marked as exploratory; optional model commentary is metered and labeled unverified |
+| Frontier & Gap Log | Design families explored, the gap witnesses that were sent to the model, refutation certificates, billing and progress log |
+| Pareto & Probe | For Bragg stacks, worst-case reflectance against process steps; a free what-if form with nominal and interval results. Leaving the certified box is flagged `OUT_OF_CERTIFIED_DOMAIN` |
+| Audit & Export | Live `metafax audit`, and downloads of the audit bundle, design IR and process sequence |
+
+### Projects and commands
+
+Each task is a project in the left rail (Ctrl+B hides it), with search, a verdict filter and undoable trash. The `@project` action sets what clicking a project does: **Auto** opens it, **Resume** continues its checkpoint, **Iterate** prefills a new task that refers to it, **Ask** prints what its ledger already says.
+
+The command bar accepts `/status`, `/audit`, `/dossier`, `/spec`, `/log`, `/pareto`, `/probe` and `/export`. None of them calls a model.
+
+---
+
+## 7. Repository layout
 
 Imports only go downward through six layers, enforced by `tests/test_import_dag.py`.
 
@@ -144,15 +185,15 @@ Imports only go downward through six layers, enforced by `tests/test_import_dag.
 | 2 | `hypo_verify/` (byte-locked core), `composition/`, `sim/` (including `sim/rust_runtime/`), `consistency/` |
 | 3 | `governance/` (budget, refutation ledger, dual frontier, feedback, progress) |
 | 4 | `control/` (preflight, context compiler, meta-controller, provider, pipeline) |
-| 5 | `docs_writer/`, `cli.py` |
+| 5 | `docs_writer/`, `cli.py`, `service/` (projects, runs, event stream), `web/` (FastAPI application) |
+
+`static/` holds the browser workspace: plain HTML, CSS and JavaScript, with KaTeX and marked vendored under `static/vendor/`.
 
 `hypo_verify/` is copied byte for byte from the sister project Biofax-Agent and is checked against `FROZEN_CORE.lock`. `docs/specs/` holds the reconciled build specification and pre-test results; `docs/blueprints/` holds the two design blueprints; `docs/audit/` holds verification reports.
 
-A web workspace is not part of this release.
-
 ---
 
-## 7. Tests
+## 8. Tests
 
 ```bash
 cargo test --release --manifest-path metafax_agent/sim/rust_runtime/Cargo.toml
@@ -168,6 +209,10 @@ pytest -m "not live" -v
 
 ```bash
 ruff check metafax_agent tests
+```
+
+```bash
+for f in metafax_agent/static/*.js; do node --check "$f"; done
 ```
 
 The live suite calls the real provider and spends money (hard ceiling of 2.50 USD for the whole matrix):

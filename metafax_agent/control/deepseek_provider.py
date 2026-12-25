@@ -1,6 +1,6 @@
 """Metered DeepSeek client: Stage A reasoning prose, Stage B constrained JSON, every call held and settled.
 
-Transferred from biofax-agent. Both stages are reserved atomically at worst case before the first request.
+Carried over from the sister verification agent. Both stages are reserved atomically at worst case before the first request.
 Only the final `content` of a completion is ever used; `reasoning_content` is never substituted, and a call
 that ends with finish_reason=length is rejected after its real spend is booked. Completed calls are memoized
 in the workspace ledger so a resumed run never buys the same completion twice.
@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 
 from metafax_agent.control.llm_two_stage import CallUsage, ProbeRequest, ProbeResponse
-from metafax_agent.governance.budget_governor import BudgetGovernor
+from metafax_agent.governance.budget_governor import ROLE_SEARCH, BudgetGovernor
 from metafax_agent.schemas.errors import BudgetExhausted, ConfigError, ProviderError
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 
@@ -88,6 +88,12 @@ def estimate_prompt_tokens(messages: list[dict[str, str]]) -> int:
 
 class _Transient(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class _SideCall:
+    cycle: int
+    role: str
 
 
 @dataclass(frozen=True)
@@ -287,6 +293,17 @@ class DeepSeekProvider:
         assert failure is not None
         raise failure
 
+    def complete(self, system: str, user: str, *, label: str, max_tokens: int = 900) -> tuple[str, CallUsage]:
+        """One metered fast-model JSON call outside the search loop (planner, spec commentary)."""
+        fast = self.pricing.roles["fast"]
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        request = _SideCall(cycle=0, role=ROLE_SEARCH)
+        hold = self._hold(request, self._worst(fast, messages, max_tokens), f"{fast}:{label}")
+        try:
+            return self._call(request, label, fast, messages, max_tokens, True, hold)
+        finally:
+            self.budget.release(hold, reason=f"{label}_closed")
+
     def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse:
         fast = self.pricing.roles["fast"]
         messages = [
@@ -300,3 +317,27 @@ class DeepSeekProvider:
         finally:
             self.budget.release(hold, reason="repair_closed")
         return ProbeResponse("", raw, (usage,))
+
+
+class LazyDeepSeek:
+    """Builds the live client at the first call, so runs decided without a model need no API key."""
+
+    name = "deepseek"
+
+    def __init__(self, budget: BudgetGovernor, pricing_path: str | Path | None = None,
+                 progress: Callable[[str], None] | None = None, transport: httpx.BaseTransport | None = None,
+                 api_key: str | None = None) -> None:
+        self._kwargs: dict[str, Any] = {"budget": budget, "pricing_path": pricing_path, "progress": progress,
+                                        "transport": transport, "api_key": api_key}
+        self._client: DeepSeekProvider | None = None
+
+    def _get(self) -> DeepSeekProvider:
+        if self._client is None:
+            self._client = DeepSeekProvider(**self._kwargs)
+        return self._client
+
+    def propose(self, request: ProbeRequest) -> ProbeResponse:
+        return self._get().propose(request)
+
+    def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse:
+        return self._get().repair(request, bad, error)

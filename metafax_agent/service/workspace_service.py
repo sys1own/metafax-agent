@@ -1,0 +1,125 @@
+"""The one facade the web layer calls. Every rule about starting, planning and linking projects lives here."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from metafax_agent.control.compose import compose, normalize_fields, validate_directive
+from metafax_agent.docs_writer.synthesis_dossier import DOSSIER_NAME
+from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
+from metafax_agent.service.config import ServerConfig
+from metafax_agent.service.errors import ServiceError
+from metafax_agent.service.evidence import Evidence
+from metafax_agent.service.meter import SideMeter
+from metafax_agent.service.plan_service import PlanService
+from metafax_agent.service.probe_service import ProbeService
+from metafax_agent.service.project_service import RESUMABLE, ProjectStore, verdict_group
+from metafax_agent.service.run_manager import RunManager
+from metafax_agent.service.sse_v2 import EventBroker
+
+_TAG = re.compile(r"@project:([A-Za-z0-9-]+)")
+MAX_STEPS = 300
+
+
+def split_tags(text: str) -> tuple[str, str | None]:
+    tags = sorted(set(_TAG.findall(text)))
+    if len(tags) > 1:
+        raise ServiceError(400, "BAD_REQUEST", "use one @project:<id> tag per request")
+    return " ".join(_TAG.sub("", text).split()) if tags else text, tags[0] if tags else None
+
+
+class WorkspaceService:
+    def __init__(self, config: ServerConfig) -> None:
+        self.config = config
+        self.store = ProjectStore(config.projects_dir)
+        self.broker = EventBroker(config.projects_dir / ".server" / "events.db")
+        self.meter = SideMeter(config)
+        self.runs = RunManager(self.store, config, self.broker)
+        self.evidence = Evidence(config, self.store, self.meter)
+        self.plans = PlanService(config, self.meter)
+        self.probes = ProbeService(config, self.store, self.evidence)
+
+    # ------------------------------------------------------------------ projects
+    def create_project(self, payload: dict[str, Any]) -> dict[str, Any]:
+        directive = validate_directive(payload.get("directive"))
+        parent = payload.get("parent_id") or None
+        if parent:
+            self.store.read(parent)
+        return self.store.create(name=str(payload.get("name") or ""), directive=directive,
+                                 fields=normalize_fields(payload.get("fields")), parent_id=parent)
+
+    def project(self, project_id: str) -> dict[str, Any]:
+        meta = self.store.read(project_id)
+        run_ids = [r["run_id"] for r in meta["runs"]]
+        steps = [{"run_id": e.run_id, "id": e.event_id, "type": e.event_type, **e.data}
+                 for run_id in run_ids for e in self.broker.replay_since(run_id) if e.event_type == "step_log"]
+        latest = run_ids[-1] if run_ids else None
+        run = self.runs.get(latest) if latest else None
+        return {
+            **meta, "group": verdict_group(meta["status"]), "steps": steps[-MAX_STEPS:], "run_id": latest,
+            "has_dossier": (self.store.workspace(project_id) / DOSSIER_NAME).is_file(),
+            "running": bool(latest and self.runs.is_alive(latest)),
+            "approval": run["approval"] if run else None,
+            "resumable": meta["status"] in RESUMABLE and self.store.has_state(project_id),
+        }
+
+    def summary(self, project_id: str) -> dict[str, Any]:
+        """The zero-token answer to Ask: what the ledger already says."""
+        meta = self.store.read(project_id)
+        record, _ = self.store.outcome(project_id)
+        lines = [f"Status: {meta['status']}; {meta['cycles']} probe cycle(s); ${meta['settled_usd']:.4f} settled."]
+        if record:
+            for r in (record["certified"] or {}).get("results", []):
+                bound = r["certified_bound"] if r["certified_bound"] is not None else r["nominal"]
+                lines.append(f"Certified {r['name']} {bound:.4f} against {r['comparator']} {r['threshold']:g}.")
+            lines += [f"{c['cert_kind']}: {c['causal_brief']}" for c in record["certificates"][:4]]
+            lines.append(f"{len(record['assumptions'])} empirical assumptions are on the ledger.")
+        return {"project_id": project_id, "tokens_used": 0, "lines": lines}
+
+    # ------------------------------------------------------------------ runs
+    def preflight_check(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """The same free checks a run makes, answered as data so the composer can show a refusal inline."""
+        try:
+            text, _ = split_tags(str(payload.get("directive") or ""))
+            composed = compose(validate_directive(text), normalize_fields(payload.get("fields")), self.evidence.packs())
+        except PreflightRefusalError as exc:
+            return {"ok": False, "code": exc.code, "detail": exc.reason, "spent_usd": 0.0}
+        except ConfigError as exc:
+            return {"ok": False, "code": "INVALID_INPUT", "detail": str(exc), "spent_usd": 0.0}
+        return {"ok": True, "domain": composed.lock.physics_domain, "applied_fields": list(composed.applied)}
+
+    def start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        project_id = payload.get("project_id") or None
+        meta = self.store.read(project_id) if project_id else None
+        text = str(payload.get("directive") or (meta["directive"] if meta else ""))
+        text, tagged = split_tags(text)
+        parent = payload.get("parent_id") or tagged
+        if parent:
+            parent_meta = self.store.read(str(parent))
+            text = text.strip() or parent_meta["directive"]
+        directive = validate_directive(text)
+        fields = normalize_fields(payload.get("fields") or (meta["fields"] if meta else None))
+        budget = self.runs.cap(payload.get("budget_cap_usd"))
+        plan_id, digest = payload.get("plan_id") or None, payload.get("assumptions_digest") or None
+        approved: list[str] | None = None
+        if plan_id:
+            approved = self.plans.verify(str(plan_id), directive, fields, budget, digest)
+        elif digest or payload.get("assumptions_approved"):
+            raise ServiceError(400, "ASSUMPTIONS_DIGEST_REQUIRED",
+                               "approval is only accepted together with the plan_id and digest of a reviewed ledger")
+        if meta and self.store.has_state(project_id):
+            raise ServiceError(409, "ALREADY_RUN", "this project already holds a run; resume it or start a new one")
+        try:
+            composed = compose(directive, fields, self.evidence.packs())
+        except PreflightRefusalError as exc:
+            if project_id:
+                self.store.update(project_id, status=exc.code, exit_code=int(exc.exit_code), note=exc.reason)
+            raise
+        if meta is None:
+            meta = self.store.create(name=str(payload.get("name") or ""), directive=directive, fields=fields,
+                                     parent_id=parent, status="QUEUED")
+        project_id = meta["project_id"]
+        self.store.update(project_id, directive=directive, fields=fields, domain=composed.lock.physics_domain)
+        out = self.runs.start(project_id, composed.directive, budget_usd=budget, approved_priors=approved)
+        return {**out, "applied_fields": list(composed.applied), "budget_cap_usd": budget}

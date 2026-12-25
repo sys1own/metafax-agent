@@ -1,7 +1,7 @@
 """Domain-separated BLAKE3 sealing and RFC 8785 (JCS) canonicalization.
 
-Every sealed object is BLAKE3(tag_byte || JCS(object)). Tags are collision free; the ranges inherited from
-biofax-agent (0x01-0x07, 0x10-0x18, 0x24-0x26, 0x30-0x34, 0x40-0x49) keep their meaning and Metafax adds
+Every sealed object is BLAKE3(tag_byte || JCS(object)). Tags are collision free; the ranges of the
+upstream sealing scheme (0x01-0x07, 0x10-0x18, 0x24-0x26, 0x30-0x34, 0x40-0x49) keep their meaning and Metafax adds
 0x50-0x56 (refutation certificates) and 0x60-0x65 (search-engine contracts).
 """
 
