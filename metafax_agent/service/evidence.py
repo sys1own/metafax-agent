@@ -160,11 +160,13 @@ class Evidence:
         out: dict[str, Any] = {
             "markdown": content.decode("utf-8", errors="replace"), "seal": seal, "seal_matches": seal == expected,
             "tag": "0x16", "verdict": None, "lock": None, "certified": None, "certificates": [], "process": [],
+            "diagnosis": None,
         }
         try:
             record, run = self.store.outcome(project_id)
             if record and run:
-                out.update(verdict=record["verdict"], lock=run["init_lock"], certificates=record["certificates"])
+                out.update(verdict=record["verdict"], lock=run["init_lock"], certificates=record["certificates"],
+                           diagnosis=record.get("diagnosis"))
                 if record["certified"]:
                     out["certified"] = {k: record["certified"][k] for k in ("family_id", "label", "results", "t_peak_k")}
                     out["process"] = process_flow(record["certified"]["ir"], self.packs())

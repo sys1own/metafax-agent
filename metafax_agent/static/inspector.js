@@ -129,10 +129,23 @@
     }
   }
 
+  /* Why a finished run certified nothing: shown above everything else so it cannot read as an empty result. */
+  function renderDiagnosis(diagnosis, verdict) {
+    const banner = $("diagnosis-banner");
+    banner.hidden = !diagnosis;
+    if (!diagnosis) return;
+    banner.setAttribute("data-proof", String(verdictGroup(verdict) === "INFEASIBLE_PROOF"));
+    const rows = diagnosis.families.map((f) => el("li", {},
+      el("span", { class: "mono", text: `${f.family_id} ${f.status} d=${F.formatGap(f.distance)}` }),
+      el("span", { text: ` \u2014 ${F.formatText(f.reasons.join(" "))}` })));
+    banner.replaceChildren(el("strong", { text: F.formatText(diagnosis.summary) }), el("ul", {}, ...rows));
+  }
+
   function renderDossier(data) {
     $("dossier-empty").hidden = Boolean(data);
     $("dossier-content").hidden = !data;
     if (!data) return;
+    renderDiagnosis(data.diagnosis, data.verdict);
     $("seal-header").setAttribute("data-state", data.seal_matches ? "sealed" : "broken");
     $("seal-label").textContent = data.seal_matches ? "[SEALED \u00B7 BLAKE3 0x16]" : "[SEAL MISMATCH \u00B7 BLAKE3 0x16]";
     $("seal-digest").textContent = shortHash(data.seal);

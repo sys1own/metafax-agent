@@ -20,6 +20,7 @@ from metafax_agent.schemas.metair import (
 )
 from metafax_agent.schemas.search import LocalProbeProposal
 from metafax_agent.sim.evaluate import architecture_digest
+from metafax_agent.sim.lattice_materials import lattice_material_class, patterning_operators
 from metafax_agent.sim.process_dag import material_id
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 
@@ -81,6 +82,18 @@ def _planar(
     )
 
 
+def lattice_operator(template: dict[str, Any], lock: InitLock, packs: DataPacks) -> ProcessOperatorSpec:
+    """The starting process: the named or template toolchain, unless it cannot print the locked solid."""
+    op = packs.operator(lock.default_toolchain or template["toolchain"])
+    allowed = lattice_material_class(lock, packs)
+    if allowed is None or op.deposits_material in allowed:
+        return op
+    options = patterning_operators(packs, allowed)
+    if not options:
+        raise SchemaFriction(f"no allow-listed operator prints the locked lattice solid {sorted(allowed)}")
+    return options[0]
+
+
 def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> MetaIR:
     """Concrete design for one reference family under this lock."""
     t = family["template"]
@@ -113,10 +126,10 @@ def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> Met
                   operator_for(packs, m, tool)) for m in ("MgF2", "Al2O3")]
         return _planar(family, lock, packs, built)
     if kind == "lattice":
-        op = packs.operator(lock.default_toolchain or t["toolchain"])
+        op = lattice_operator(t, lock, packs)
         rho = lock.relative_density or min(t["relative_density"], lock.relative_density_max or 1.0)
         lattice = LatticeSpec(
-            topology=t["topology"], material=op.deposits_material or lock.solid_material or "ACRYLATE",
+            topology=t["topology"], material=op.deposits_material or "ACRYLATE",
             relative_density=rho, inclination_deg=lock.inclination_deg or t["inclination_deg"],
             feature_um=lock.feature_um or t["feature_um"], feature_tol_um=lock.feature_tol_um,
         )
@@ -184,7 +197,11 @@ def _with(ir: MetaIR, **changes: Any) -> MetaIR:
     return MetaIR.model_validate(data)
 
 
-def _substitute(ir: MetaIR, op: ProcessOperatorSpec, packs: DataPacks) -> MetaIR:
+def _substitute(ir: MetaIR, op: ProcessOperatorSpec, packs: DataPacks, lock: InitLock | None = None) -> MetaIR:
+    if ir.lattice is not None and op.op_class == "PATTERNING" and op.deposits_material and lock is not None:
+        allowed = lattice_material_class(lock, packs)
+        if allowed is not None and op.deposits_material not in allowed:
+            raise SchemaFriction(f"{op.operator_id} prints {op.deposits_material}, which the locked lattice solid excludes")
     changed = False
     process, lattice = [], ir.lattice
     for step in ir.process:
@@ -242,7 +259,7 @@ def _swap_material(ir: MetaIR, old: str, new: str, lock: InitLock, packs: DataPa
         ops = [o for o in packs.operators.values() if o.deposits_material == new and o.op_class == "PATTERNING"]
         if not ops:
             raise SchemaFriction(f"no patterning operator builds '{new}'")
-        return _substitute(ir, sorted(ops, key=lambda o: o.operator_id)[0], packs)
+        return _substitute(ir, sorted(ops, key=lambda o: o.operator_id)[0], packs, lock)
     if not any(x.material == old for x in ir.layers):
         raise SchemaFriction(f"'{old}' is not part of this design")
     layers = [LayerSpec.model_validate({**x.model_dump(), "material": new}) if x.material == old else x for x in ir.layers]
@@ -384,8 +401,8 @@ def apply_proposal(ir: MetaIR, proposal: LocalProbeProposal, lock: InitLock, pac
         applied = 0
         for oid in proposal.new_operator_ids:
             try:
-                fn = _substitute if op == "SUBSTITUTE_OPERATOR" else _insert
-                out = fn(out, packs.operator(oid), packs)
+                out = (_substitute(out, packs.operator(oid), packs, lock) if op == "SUBSTITUTE_OPERATOR"
+                       else _insert(out, packs.operator(oid), packs))
                 applied += 1
             except SchemaFriction as exc:
                 errors.append(str(exc))

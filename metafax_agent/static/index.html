@@ -89,7 +89,7 @@
           <div class="gap-gauge" title="Distance between the forward and reverse frontiers; zero is a closed bridge">
             <div class="gap-labels">
               <span class="micro-label">Forward &harr; Reverse gap</span>
-              <span class="mono gap-value">d<sub>min</sub> <b id="gap-value">&mdash;</b></span>
+              <span class="mono gap-value"><span id="gap-state" class="gap-state"></span> d<sub>min</sub> <b id="gap-value">&mdash;</b></span>
             </div>
             <div class="gap-track"><span class="gap-end">F</span><div class="gap-bar"><div id="gap-fill" class="gap-fill"></div></div><span class="gap-end">R</span></div>
           </div>
@@ -119,6 +119,7 @@
 
       <section id="approval-card" class="card amber-card" hidden>
         <div class="card-head"><h2 class="section-title">Assumptions awaiting approval</h2><span class="micro-label">AWAITING_ASSUMPTIONS</span></div>
+        <p id="approval-reason" class="note"></p>
         <p class="note">The run is checkpointed. Nothing is certified until you approve every entry below.</p>
         <ul id="approval-list" class="ledger"></ul>
         <div class="action-row"><button id="approve-run-btn" type="button" class="btn-primary">Approve Assumptions &amp; Continue</button></div>
@@ -204,6 +205,7 @@
         <div id="panel-dossier" class="panel" role="tabpanel">
           <div id="dossier-empty" class="empty">No dossier yet. It is sealed when a run reaches a verdict.</div>
           <div id="dossier-content" hidden>
+            <div id="diagnosis-banner" class="diagnosis-banner" role="status" hidden></div>
             <div id="seal-header" class="seal-header"><span id="seal-label" class="seal-label mono"></span><span id="seal-digest" class="mono muted"></span><span id="seal-verdict" class="verdict-badge"></span></div>
             <div id="claim-box" class="claim-box" hidden><span class="micro-label">Certified statement</span><div id="claim-math"></div></div>
             <div id="dag-wrap" hidden><span class="micro-label">Verified fabrication Process-DAG</span><ol id="dag-strip" class="dag-strip"></ol></div>

@@ -7,6 +7,7 @@ prunes; only path C, a sealed certificate, becomes a negative constraint.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
@@ -21,7 +22,7 @@ from metafax_agent.governance.design_space import (
     locked_materials,
     tunable_parameters,
 )
-from metafax_agent.schemas.metair import InitLock, MetaIR
+from metafax_agent.schemas.metair import InitLock, MetaIR, ProcessOperatorSpec
 from metafax_agent.schemas.search import (
     CandidateBridgeLever,
     DirectionalSensitivity,
@@ -29,6 +30,8 @@ from metafax_agent.schemas.search import (
     LocalProbeProposal,
 )
 from metafax_agent.sim.evaluate import evaluate_physics
+from metafax_agent.sim.lattice_materials import lattice_material_class, patterning_operators
+from metafax_agent.sim.lattice_mechanics import MAX_SLENDERNESS, MIN_BUCKLING_MARGIN, evaluate_lattice
 from metafax_agent.sim.process_dag import Conflict, find_conflicts
 
 AXIS_GAP = {
@@ -39,6 +42,13 @@ AXIS_GAP = {
 PARAMETER_STEPS = {"n_pairs": (1, 2, 3, -1, -2, 6, 10), "relative_density": (0.01, 0.02, -0.01),
                    "strut_angle_deg": (-5.0, 5.0), "thickness_mm": (10.0, 25.0),
                    "cell_period_mm": (-2.0, -4.0), "fraction_a": (-0.2, 0.2)}
+
+
+VERIFIED = " [verified: certifies every locked constraint]"
+"""Suffix of a lever whose edits were checked to pass both the process rules and the physics closure."""
+ANGLE_STEP_DEG = 0.05
+ANGLE_TOPOLOGIES = ("PYRAMIDAL", "REENTRANT")
+RHO_FLOOR, RHO_CEILING = 0.005, 0.95
 
 
 def route(evaluation: Evaluation) -> str:
@@ -132,7 +142,173 @@ def process_levers(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[Candida
     return levers
 
 
-_REACH_CACHE: dict[tuple[str, str], CandidateBridgeLever | None] = {}
+_REACH_CACHE: dict[tuple[str, str, str], CandidateBridgeLever | None] = {}
+_LATTICE_CACHE: dict[tuple[str, str, str], tuple[CandidateBridgeLever, ...] | None] = {}
+
+
+def _smallest(passes: Callable[[float], bool], lo: float, hi: float) -> float | None:
+    """Smallest value in [lo, hi] satisfying a predicate that only turns from false to true as the value grows."""
+    if not passes(hi):
+        return None
+    if passes(lo):
+        return lo
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if passes(mid) else (mid, hi)
+    return hi
+
+
+def _lattice_point(
+    ir: MetaIR, lock: InitLock, packs: DataPacks, op: ProcessOperatorSpec, angle: float,
+) -> float | None:
+    """A relative density at which `op` and `angle` certify every locked constraint, or None.
+
+    Stiffness, buckling margin and slenderness all rise with density, so the lightest density meeting the first two
+    is the only one that can also meet the third.
+    """
+    record = packs.solids[op.deposits_material]
+    e_s = lock.solid_e_gpa or record["e_gpa"]
+    keep = 1 - ir.lattice.density_tol_rel
+
+    def stiff_enough(rho: float) -> bool:
+        low = evaluate_lattice(ir.lattice.topology, rho * keep, angle)
+        nominal = evaluate_lattice(ir.lattice.topology, rho, angle)
+        return nominal.buckling_margin >= MIN_BUCKLING_MARGIN and all(
+            low.e_rel * (e_s if t.name == "e_star_gpa" else 1.0) >= t.threshold
+            for t in lock.targets if t.comparator == ">=")
+
+    if evaluate_lattice(ir.lattice.topology, RHO_FLOOR, angle).yield_margin(record["yield_mpa"], e_s) < 1.0:
+        return None  # the strut strain factor does not depend on density
+    if lock.relative_density is not None:
+        candidates = [lock.relative_density]
+    else:
+        ceiling = min(lock.relative_density_max or RHO_CEILING, RHO_CEILING)
+        lightest = _smallest(stiff_enough, RHO_FLOOR, ceiling)
+        if lightest is None:
+            return None
+        candidates = [ir.lattice.relative_density, min(lightest * 1.02, ceiling), lightest, RHO_FLOOR, ceiling]
+    for rho in candidates:
+        if not stiff_enough(rho):
+            continue
+        if evaluate_lattice(ir.lattice.topology, rho * keep, angle).slenderness <= MAX_SLENDERNESS:
+            return rho
+    return None
+
+
+def _with_lattice(ir: MetaIR, op: ProcessOperatorSpec, rho: float, angle: float, feature: float) -> MetaIR:
+    data = ir.model_dump()
+    data["lattice"].update(material=op.deposits_material, relative_density=rho, inclination_deg=angle, feature_um=feature)
+    for step in data["process"]:
+        if step["target"] == "lattice":
+            step["operator_id"] = op.operator_id
+    return MetaIR.model_validate(data)
+
+
+def _angles(ir: MetaIR, lock: InitLock, op: ProcessOperatorSpec) -> list[float]:
+    """Strut angles this tool can print for this topology, nearest to the current one first."""
+    limit = 90.0 if op.overhang_deg is None else op.overhang_deg
+    current = ir.lattice.inclination_deg
+    if lock.inclination_deg is not None:
+        return [lock.inclination_deg] if lock.inclination_deg <= limit else []
+    start = min(current, limit)
+    if ir.lattice.topology not in ANGLE_TOPOLOGIES:
+        return [start]
+    top = min(limit, 89.9)
+    grid = [5.0 + i * ANGLE_STEP_DEG for i in range(int((top - 5.0) / ANGLE_STEP_DEG) + 1)]
+    return [start, *sorted([*grid, top], key=lambda a: (abs(a - current), a))]
+
+
+def _lattice_solution(ir: MetaIR, lock: InitLock, packs: DataPacks, op: ProcessOperatorSpec) -> MetaIR | None:
+    """The certifying design nearest the current one that `op` can print, searched over every unlocked parameter."""
+    if op.deposits_material not in packs.solids:
+        return None
+    feature = lock.feature_um or max(ir.lattice.feature_um, (op.d_min_nm or 0.0) / 1000)
+    for angle in _angles(ir, lock, op):
+        rho = _lattice_point(ir, lock, packs, op, angle)
+        if rho is None:
+            continue
+        if lock.inclination_deg is None and ir.lattice.topology in ANGLE_TOPOLOGIES:
+            step = 0.25 if angle >= ir.lattice.inclination_deg else -0.25  # keep the target off the boundary
+            roomier = angle + step
+            limit = 90.0 if op.overhang_deg is None else op.overhang_deg
+            if 5.0 <= roomier <= limit and (other := _lattice_point(ir, lock, packs, op, roomier)) is not None:
+                angle, rho = roomier, other
+        try:
+            out = _with_lattice(ir, op, rho, round(angle, 4), feature)
+        except ValidationError:
+            continue
+        if find_conflicts(out, packs, process_t_max_k=lock.process_t_max_k):
+            return None  # what remains (tool envelope, temperature) does not depend on angle or density
+        if evaluate_physics(out, lock, packs).status == "CERTIFIED":
+            return out
+    return None
+
+
+def lattice_reach(ir: MetaIR, lock: InitLock, packs: DataPacks) -> tuple[CandidateBridgeLever, ...] | None:
+    """Levers to a certifying lattice of this topology, or None when no compatible process and geometry has one.
+
+    Exhaustive over every allow-listed patterning process that prints a permitted solid and over every unlocked
+    geometric parameter, so None is grounds to exclude the family and anything else keeps it open.
+    """
+    key = (ir.seal(), lock.seal(), packs.lock_digest)
+    if key in _LATTICE_CACHE:
+        return _LATTICE_CACHE[key]
+    current = ir.process[0].operator_id
+    ops = patterning_operators(packs, lattice_material_class(lock, packs))
+    ops.sort(key=lambda o: o.operator_id != current)
+    found = [(op, out) for op in ops if (out := _lattice_solution(ir, lock, packs, op)) is not None]
+    levers: list[CandidateBridgeLever] = []
+    if found:
+        best_op, best = found[0]
+        if best_op.operator_id != current:
+            names = tuple(op.operator_id for op, _ in found)
+            levers.append(CandidateBridgeLever(
+                lever_kind="OPERATOR_SUBSTITUTION", allow_listed_candidates=names,
+                quantitative_requirement=(f"print {best.lattice.material} with {best_op.operator_id}" + VERIFIED)))
+        tunable = tunable_parameters(ir, lock)
+        target = {"relative_density": best.lattice.relative_density, "strut_angle_deg": best.lattice.inclination_deg,
+                  "feature_um": best.lattice.feature_um}
+        moves = {k: (v, v - tunable[k]) for k, v in target.items() if k in tunable and abs(v - tunable[k]) > 1e-6}
+        if moves:
+            text = ", ".join(f"{k} to {v:.4g} (delta {d:+.4g})" for k, (v, d) in sorted(moves.items()))
+            levers.append(CandidateBridgeLever(
+                lever_kind="UNIT_CELL_REPARAMETERIZE", allow_listed_candidates=tuple(sorted(moves)),
+                quantitative_requirement=f"set {text}" + VERIFIED))
+    result = tuple(levers) if found else None
+    _LATTICE_CACHE[key] = result
+    return result
+
+
+def closure_excludes(ir: MetaIR, lock: InitLock) -> bool:
+    """Whether this topology misses the stiffness target under any process: ideal angle, densest admissible lattice.
+
+    Uses only the analytical closure and values the lock states, so no data-pack prior bears on a True answer.
+    """
+    if ir.lattice is None:
+        return False
+    if lock.solid_e_gpa is None and any(t.name == "e_star_gpa" for t in lock.targets):
+        return False
+    rho = lock.relative_density or min(lock.relative_density_max or RHO_CEILING, RHO_CEILING)
+    if lock.inclination_deg is not None:
+        angles = [lock.inclination_deg]
+    else:
+        angles = [5.0 + i * ANGLE_STEP_DEG for i in range(int(85.0 / ANGLE_STEP_DEG) + 1)]
+    best = max(evaluate_lattice(ir.lattice.topology, rho, a).e_rel for a in angles)
+    return any(t.comparator == ">=" and best * (lock.solid_e_gpa if t.name == "e_star_gpa" else 1.0) < t.threshold
+               for t in lock.targets)
+
+
+def _dense_moves(ir: MetaIR, lock: InitLock, tunable: dict[str, float]) -> list[dict[str, float]]:
+    """Fine sweeps of the one-dimensional or uniform-scale parameters the coarse steps could jump over."""
+    moves: list[dict[str, float]] = []
+    if "fraction_a" in tunable:
+        moves += [{"fraction_a": i / 1000 - tunable["fraction_a"]} for i in range(1, 1000)]
+    if "thickness_mm" in tunable:
+        moves += [{"thickness_mm": t - tunable["thickness_mm"]} for t in range(10, 201, 5)]
+    if "d_H_nm" in tunable:
+        for factor in (0.95, 1.05, 0.9, 1.1, 0.85, 1.15):
+            moves.append({k: tunable[k] * (factor - 1) for k in ("d_H_nm", "d_L_nm")})
+    return moves
 
 
 def _domain_extremes(name: str, current: float, lock: InitLock) -> list[tuple[float, float]]:
@@ -192,7 +368,7 @@ def parameter_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: E
     """Unlocked parameter moves that certify the physics closure, or confirm reachability within the domain."""
     if evaluation.physics.status == "CERTIFIED":
         return []
-    cache_key = (ir.seal(), lock.seal())
+    cache_key = (ir.seal(), lock.seal(), packs.lock_digest)
     if cache_key in _REACH_CACHE:
         hit = _REACH_CACHE[cache_key]
         return [hit] if hit is not None else []
@@ -233,6 +409,24 @@ def parameter_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: E
                                                   "(multi-step additive parameter_deltas)"))
                     _REACH_CACHE[cache_key] = lever
                     return [lever]
+    for base_ir in (ir, tight_ir) if tight_ir is not ir else (ir,):
+        for move in _dense_moves(ir, lock, tunable):
+            move = {k: v for k, v in move.items() if abs(v) > 1e-9}
+            if not move:
+                continue
+            try:
+                edited = apply_proposal(base_ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas=move), lock, packs)
+            except (SchemaFriction, ValidationError):
+                continue
+            if evaluate_physics(edited, lock, packs).status != "CERTIFIED":
+                continue
+            clean = not find_conflicts(edited, packs, process_t_max_k=lock.process_t_max_k)
+            text = ", ".join(f"{k} by {v:+.4g}" for k, v in sorted(move.items()))
+            lever = CandidateBridgeLever(
+                lever_kind="UNIT_CELL_REPARAMETERIZE", allow_listed_candidates=tuple(sorted(move)),
+                quantitative_requirement=f"move {text} (additive parameter_deltas)" + (VERIFIED if clean else ""))
+            _REACH_CACHE[cache_key] = lever
+            return [lever]
     _REACH_CACHE[cache_key] = None
     return []
 
@@ -264,13 +458,24 @@ def tolerance_operator_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, eval
         return []
     if ev_sub.status != "CERTIFIED" and ev_sub.tol_margin_rel <= evaluation.physics.tol_margin_rel + 1e-9:
         return []
+    certifies = ev_sub.status == "CERTIFIED" and not find_conflicts(sub, packs, process_t_max_k=lock.process_t_max_k)
     return [CandidateBridgeLever(
         lever_kind="OPERATOR_SUBSTITUTION", allow_listed_candidates=tuple(better),
-        quantitative_requirement="substitute deposition operators with tighter thickness tolerance")]
+        quantitative_requirement=("substitute deposition operators with tighter thickness tolerance"
+                                  + (VERIFIED if certifies else "")))]
 
 
 def levers_for(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> list[CandidateBridgeLever]:
     proc = process_levers(ir, lock, packs)
+    if ir.lattice is not None:
+        if evaluation.certified:
+            return []
+        reach = lattice_reach(ir, lock, packs)
+        if reach is None:
+            return []  # proven: no compatible process and geometry of this topology certifies
+        if proc and evaluation.physics.status == "CERTIFIED":
+            return [*proc, *reach]
+        return list(reach)
     param = parameter_levers(ir, lock, packs, evaluation)
     tol = tolerance_operator_levers(ir, lock, packs, evaluation)
     if evaluation.physics.status == "INCONCLUSIVE" and tol:
@@ -281,6 +486,8 @@ def levers_for(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluat
 def repairable(evaluation: Evaluation, levers: list[CandidateBridgeLever]) -> bool:
     """A family survives only if every failing side has a verified single edit."""
     if evaluation.certified or route(evaluation) == "PATH_B":
+        return True
+    if any(lever.quantitative_requirement.endswith(VERIFIED) for lever in levers):
         return True
     kinds = {lever.lever_kind for lever in levers}
     if evaluation.process.status != "FEASIBLE" and not kinds - {"UNIT_CELL_REPARAMETERIZE"}:

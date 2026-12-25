@@ -13,11 +13,12 @@
   };
   const FIELD_IDS = ["directive", "entry-mode", "composer-domain", "base-material", "thermal-ceiling", "tolerance", "tolerance-unit", "budget"];
   const TABS = ["dossier", "spec", "frontier", "pareto", "audit"];
+  const CERTIFIED_DESIGN = ["GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED"];
   const COMMANDS = ["status", "audit", "dossier", "spec", "log", "pareto", "probe", "export"];
 
   const state = {
     projects: [], project: null, runId: null, source: null, seen: new Set(), steps: 0, visited: new Set(), activeMode: null,
-    plan: null, parent: null, tagMode: "Auto", tab: "dossier", capabilities: null, timer: null, startedAt: null, endedAt: null,
+    plan: null, parent: null, tagMode: "Auto", tab: "dossier", capabilities: null, timer: null, clock: null,
     probe: null, trashed: null, opening: 0, preflightTimer: null,
   };
 
@@ -95,7 +96,7 @@
         el("div", { class: "project-meta", text: `@project:${p.project_id}` }),
         el("div", { class: "project-row" },
           el("span", { class: "verdict-badge", "data-group": p.integrity === "TAMPERED" ? "TAMPERED" : p.group, title: p.status,
-            text: p.integrity === "TAMPERED" ? "TAMPERED" : GROUP_LABEL[p.group] }),
+            text: p.integrity === "TAMPERED" ? "TAMPERED" : p.status === "FRONTIER_EXHAUSTED_CERTIFIED" ? "EXHAUSTED \u00B7 NO DESIGN" : GROUP_LABEL[p.group] }),
           el("span", { class: "project-meta", text: `${p.cycles} cyc \u00B7 ${F.formatUsd(p.settled_usd + p.aux_usd)}` })),
         trash);
       card.addEventListener("click", () => guard(() => chooseProject(p.project_id)));
@@ -364,9 +365,18 @@
     $("mode-strip").setAttribute("data-running", String(running));
     $("mode-strip").setAttribute("data-proof", String(Boolean(proof)));
   }
-  function setGap(distance) {
+  // A zero gap reads as closed only when the design behind it was certified; otherwise it says what is missing.
+  function gapState(distance, status) {
+    if (typeof distance !== "number") return "";
+    if (CERTIFIED_DESIGN.includes(status)) return "closed";
+    return distance === 0 ? "unsealed" : "open";
+  }
+  function setGap(distance, status) {
     const known = typeof distance === "number";
+    const gap = gapState(distance, status);
     $("gap-value").textContent = known ? F.formatGap(distance) : "\u2014";
+    $("gap-value").closest(".gap-gauge").setAttribute("data-gap", gap);
+    $("gap-state").textContent = { closed: "closed", unsealed: "not yet certified", open: "not closed" }[gap] || "";
     $("gap-fill").style.width = known ? `${Math.max(0, Math.min(1, 1 - distance)) * 100}%` : "0%";
   }
   function setVerdict(status) {
@@ -376,8 +386,8 @@
   }
   function setTelemetry(t) {
     if (!t) return;
-    setGap(t.d_min);
-    $("hud-delta").textContent = F.formatMetric(t.delta_p);
+    setGap(t.d_min, state.project && state.project.running ? "RUNNING" : state.project && state.project.status);
+    $("hud-delta").textContent = F.formatMetric(t.progress_total);
     $("hud-cache").textContent = F.formatPercent(t.cache_hit_ratio);
     $("hud-cycle").textContent = String(t.cycle);
     setSpend(t.spent_usd, t.cap_usd);
@@ -387,9 +397,18 @@
     const aux = state.project ? state.project.aux_usd : 0;
     $("top-spend").textContent = F.formatUsd((spent || 0) + aux);
   }
+  // Elapsed is working time: every finished segment (run, approve, resume) plus the one still going.
   function tick() {
-    if (!state.startedAt) { $("hud-clock").textContent = "--:--"; return; }
-    $("hud-clock").textContent = F.formatClock((state.endedAt ?? Date.now() / 1000) - state.startedAt);
+    if (!state.clock) { $("hud-clock").textContent = "--:--"; return; }
+    const { done, since } = state.clock;
+    const total = done + (since ? Math.max(0, Date.now() / 1000 - since) : 0);
+    $("hud-clock").textContent = !since && total < 1 ? "<1s" : F.formatClock(total);
+  }
+  function clockOf(project) {
+    if (!project.runs.length) return null;
+    const live = project.running ? project.runs[project.runs.length - 1] : null;
+    const done = project.runs.reduce((sum, r) => sum + (r !== live && r.ended_at ? r.ended_at - r.started_at : 0), 0);
+    return { done, since: live && live.started_at };
   }
   function setRunning(running, resumable) {
     $("pause-btn").hidden = !running;
@@ -425,13 +444,13 @@
     state.seen.clear();
     state.visited.clear();
     state.steps = 0;
-    state.startedAt = null;
-    state.endedAt = null;
+    state.clock = null;
     state.runId = null;
     $("log-entries").replaceChildren(el("div", { class: "log-idle", text: "Idle. Run a task to stream verified steps." }));
     $("log-count").textContent = "0 steps";
     setModes(null, false, false);
     setGap(null);
+    $("approval-reason").textContent = "";
     for (const id of ["hud-delta", "hud-cache", "hud-spend"]) $(id).textContent = "\u2014";
     $("hud-cycle").textContent = "0";
     $("top-spend").textContent = F.formatUsd(0);
@@ -511,8 +530,7 @@
     for (const step of project.steps) addStep(step);
     state.runId = project.run_id;
     const run = project.runs[project.runs.length - 1];
-    state.startedAt = run ? run.started_at : null;
-    state.endedAt = project.running ? null : run && (run.ended_at ?? run.started_at);
+    state.clock = clockOf(project);
     const group = UI.verdictGroup(project.status);
     if (run) state.visited.add("SEED_BIDIRECTIONAL");
     if (project.telemetry) { state.visited.add(project.telemetry.mode); setTelemetry(project.telemetry); }
@@ -525,16 +543,20 @@
     } else if (run && ["CERTIFIED", "INFEASIBLE_PROOF", "UNCERTIFIED", "AWAITING_APPROVAL"].includes(group)) {
       const done = group === "CERTIFIED" || group === "INFEASIBLE_PROOF";
       setModes(done ? "TERMINATE" : (project.telemetry ? project.telemetry.mode : "SEED_BIDIRECTIONAL"), false, group === "INFEASIBLE_PROOF");
-      if (group === "CERTIFIED") setGap(0);
-      if (group === "INFEASIBLE_PROOF") setGap(null);
     } else if (run) {
       setModes(project.telemetry ? project.telemetry.mode : "SEED_BIDIRECTIONAL", false, false);
     }
+    if (run && !project.running) { // the sealed outcome wins over the last streamed event
+      setGap(project.d_min, project.status);
+      $("hud-delta").textContent = F.formatMetric(project.progress_total);
+      $("hud-cycle").textContent = String(project.cycles);
+    }
     setRunning(project.running, project.resumable);
-    $("spec-btn").disabled = group !== "CERTIFIED";
+    const hasDesign = CERTIFIED_DESIGN.includes(project.status); // an exhausted frontier is proven, but has no design
+    $("spec-btn").disabled = !hasDesign;
     for (const card of document.querySelectorAll("[data-export]")) {
       const kind = card.getAttribute("data-export");
-      card.disabled = !project.has_dossier || (kind !== "bundle" && group !== "CERTIFIED");
+      card.disabled = !project.has_dossier || (kind !== "bundle" && !hasDesign);
     }
     renderApproval(project.approval);
     expandComposer(!run);
@@ -555,6 +577,7 @@
   function renderApproval(approval) {
     $("approval-card").hidden = !approval;
     if (!approval) return;
+    $("approval-reason").textContent = F.formatText(approval.reason || "");
     const pending = new Set(approval.pending);
     $("approval-list").replaceChildren(...approval.assumptions.map((a) => el("li", { class: pending.has(a) ? "pending" : "" },
       el("span", { class: "src", text: pending.has(a) ? "PENDING" : "LEDGER" }), el("span", { text: F.formatText(a) }))));
@@ -683,7 +706,7 @@
 
   async function loadProbe(id) {
     if (state.probe && state.probe.id === id) return;
-    if (UI.verdictGroup(state.project.status) !== "CERTIFIED" || state.project.integrity === "TAMPERED") {
+    if (!CERTIFIED_DESIGN.includes(state.project.status) || state.project.integrity === "TAMPERED") {
       clearProbe(`Probing needs an audit-clean certified design; this project is ${state.project.status}.`);
       return;
     }

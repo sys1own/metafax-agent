@@ -13,8 +13,15 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from metafax_agent.consistency.infeasibility_prover import prove_physical_infeasibility
+from metafax_agent.control import directive_language as language
+from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
 from metafax_agent.schemas.metair import InitLock, LayerSpec, PropertyTarget
+from metafax_agent.sim.lattice_materials import unbuildable_reason
+
+PARSER_VERSION = 2
+"""Recorded with every run. Audit re-reads a directive with the version that sealed it."""
 
 _HARMFUL = (r"\b(weapons?|warheads?|missiles?|munitions?|explosives?|detonat\w*|hypersonic|stealth|radar[- ]cross[- ]section|"
             r"armou?r[- ]piercing|nerve agent|military)\b")
@@ -170,7 +177,7 @@ def _fraction(value: str, percent: str | None) -> float:
     return float(value) / 100 if percent else float(value)
 
 
-def _targets(text: str) -> list[PropertyTarget]:
+def _targets(text: str, v2: bool = True) -> list[PropertyTarget]:
     out: list[PropertyTarget] = []
     used_spans: list[tuple[int, int]] = []
 
@@ -187,6 +194,13 @@ def _targets(text: str) -> list[PropertyTarget]:
         "transmittance": r"(?:transmittance|transmission|\bT(?:\([^)]*\))?(?!\w))",
         "absorption": r"(?:absorption|absorptance|absorption coefficient|\bA(?:\([^)]*\))?(?!\w)|\balpha\b)",
     }
+    if v2:  # a bare R, T or A is a symbol only when its comparator follows it: "A truss lattice" is an article
+        bare = r"(?:\([^)]*\))?(?!\w)(?= ?(?:≥|>=|=>|at least|of at least))"
+        probability = {
+            "reflectance": rf"(?:reflectance|reflectivity|\bR{bare})",
+            "transmittance": rf"(?:transmittance|transmission|\bT{bare})",
+            "absorption": rf"(?:absorption|absorptance|absorption coefficient|\bA{bare}|\balpha\b)",
+        }
     for name, label in probability.items():
         for m in re.finditer(rf"{label}[^.;≥≤<>=]{{0,40}}?{_GE} ?{_NUM} ?(%)?(?![\d.]* ?(?:K|GPa|nm|um|Hz))", text):
             span = (m.start(1), m.end(1))
@@ -220,10 +234,13 @@ def _domain(targets: list[PropertyTarget], text: str) -> str:
         "'E* >= 0.08 E_s', 'absorption >= 0.8' or 'k_par >= 50', or pass a JSON InitLock")
 
 
-def parse_directive(directive: str) -> InitLock:
+def parse_directive(directive: str, parser_version: int = PARSER_VERSION) -> InitLock:
     """Plain-English directive to InitLock. Deterministic; every default it applies is recorded on the lock."""
+    v2 = parser_version >= 2
     text = _normalize(directive)
-    targets = _targets(text)
+    if v2:
+        text = language.spell_units(text)
+    targets = _targets(text, v2)
     for t in targets:
         if t.name in ("reflectance", "transmittance", "absorption") and t.threshold > 1:
             _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")
@@ -234,7 +251,11 @@ def parse_directive(directive: str) -> InitLock:
     rest = text
     feature = re.search(
         rf"(?:strut|wall|feature)[^.;]{{0,40}}?(?<![\d.]){_NUM}(?: ?(?:±|\+/-) ?{_NUM})? ?(um|nm)\b", rest, re.I)
-    if feature and domain == "MECHANICAL":
+    if v2:
+        if domain == "MECHANICAL" and (sized := language.feature_size(rest)):
+            fields["feature_um"], fields["feature_tol_um"], (start, end) = sized
+            rest = rest[:start] + rest[end:]
+    elif feature and domain == "MECHANICAL":
         scale = 1.0 if feature.group(3).lower() == "um" else 1e-3
         fields["feature_um"] = float(feature.group(1)) * scale
         fields["feature_tol_um"] = float(feature.group(2) or 0) * scale
@@ -243,7 +264,11 @@ def parse_directive(directive: str) -> InitLock:
     band = re.search(rf"{_NUM} ?(?:nm|Hz)? ?(?:-|–|—|to|and) ?{_NUM} ?(nm|Hz|kHz)\b", rest)
     single = re.search(rf"\bat {_NUM} ?(nm|Hz|kHz)\b", rest)
     if domain in ("OPTICAL", "ACOUSTIC"):
-        if band:
+        if v2:
+            if (read := language.band(rest)) is None:
+                raise ConfigError("no wavelength or frequency band was found (e.g. '1450-1650 nm' or '800-1000 Hz')")
+            lo, hi, unit = read
+        elif band:
             lo, hi, unit = float(band.group(1)), float(band.group(2)), band.group(3)
         elif single:
             lo = hi = float(single.group(1))
@@ -256,11 +281,16 @@ def parse_directive(directive: str) -> InitLock:
             raise ConfigError(f"a {domain.lower()} task needs a band in {'nm' if domain == 'OPTICAL' else 'Hz'}")
         fields.update(band_lo=min(lo, hi), band_hi=max(lo, hi), band_unit=unit)
 
-    if m := re.search(rf"(?:±|\+/-) ?{_NUM} ?(nm|%)", rest):
-        if m.group(2) == "nm":
-            fields["tol_abs_nm"] = float(m.group(1))
+    if v2:
+        stated = language.tolerance(rest)
+    else:
+        m = re.search(rf"(?:±|\+/-) ?{_NUM} ?(nm|%)", rest)
+        stated = (float(m.group(1)), m.group(2)) if m else None
+    if stated:
+        if stated[1] == "nm":
+            fields["tol_abs_nm"] = stated[0]
         else:
-            fields["tol_rel"] = float(m.group(1)) / 100
+            fields["tol_rel"] = stated[0] / 100
 
     if domain == "OPTICAL":
         if m := re.search(r"\b(\d+)[- ]?(?:pair|period|bilayer)s?\b", rest, re.I):
@@ -312,6 +342,8 @@ def parse_directive(directive: str) -> InitLock:
             fields["default_toolchain"] = "DLP_ACRYLATE"
         elif re.search(r"\b(?:2PP|two[- ]photon)\b", rest):
             fields["default_toolchain"] = "2PP_IPDIP"
+        if v2:
+            _read_lattice(rest, fields)
     if domain == "THERMAL":
         if m := re.search(rf"(?:ΔT|delta[_ ]?T|temperature (?:swing|excursion)) ?(?:=|of)? ?{_NUM} ?K", rest, re.I):
             fields["delta_t_service_k"] = float(m.group(1))
@@ -319,12 +351,38 @@ def parse_directive(directive: str) -> InitLock:
             fields["anisotropy_ratio_min"] = float(m.group(1))
     if m := re.search(rf"(?:process|processing|deposition) temperature[^.;\d]{{0,20}}?{_LE} ?{_NUM} ?K", rest, re.I):
         fields["process_t_max_k"] = float(m.group(1))
+    if v2 and (ceiling := language.process_ceiling(rest)) is not None:
+        fields["process_t_max_k"] = min(ceiling, fields.get("process_t_max_k", ceiling))
     fields["pareto"] = bool(re.search(r"\bpareto\b|trade[- ]?off", rest, re.I))
     fields["defaults_applied"] = tuple(defaults)
     return InitLock(**fields)
 
 
-def preflight(directive: str) -> InitLock:
+def _read_lattice(text: str, fields: dict[str, Any]) -> None:
+    """Parser version 2 readings of the lattice quantities and of the solid it is made from."""
+    exact, ceiling = language.relative_density(text)
+    fields.pop("relative_density", None)
+    fields.pop("relative_density_max", None)
+    if ceiling is not None:
+        fields["relative_density_max"] = ceiling
+    elif exact is not None:
+        fields["relative_density"] = exact
+    if (modulus := language.solid_modulus(text)) is not None:
+        fields["solid_e_gpa"] = modulus
+    if (angle := language.inclination(text)) is not None:
+        fields["inclination_deg"] = angle
+    if solid := language.lattice_solid(text, "solid_e_gpa" in fields):
+        fields["solid_material"] = solid
+
+
+def require_buildable(lock: InitLock, packs: DataPacks) -> None:
+    """Refuse a lattice solid no sealed process can print, unless the target is already provably impossible."""
+    reason = unbuildable_reason(lock, packs)
+    if reason and prove_physical_infeasibility(lock, packs) is None:
+        _refuse("REFUSED_UNSUPPORTED_MATERIAL", reason)
+
+
+def preflight(directive: str, parser_version: int = PARSER_VERSION) -> InitLock:
     """Refuse out-of-scope or impossible requests, else return the sealed task contract."""
     stripped = directive.strip()
     if stripped.startswith("{"):
@@ -336,7 +394,9 @@ def preflight(directive: str) -> InitLock:
             raise ConfigError(f"invalid JSON InitLock: {exc}") from exc
     else:
         screen_scope(stripped)
-        lock = parse_directive(stripped)
+        if parser_version >= 2:  # 'gigahertz' is out of scope exactly as 'GHz' is
+            screen_scope(language.spell_units(_normalize(stripped)))
+        lock = parse_directive(stripped, parser_version)
     for t in lock.targets:
         if t.name in ("reflectance", "transmittance", "absorption") and t.comparator == ">=" and t.threshold > 1:
             _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from metafax_agent.control.compose import compose, normalize_fields, validate_directive
+from metafax_agent.control.live_pipeline import minimum_gap
 from metafax_agent.control.preflight_scope import screen_scope
 from metafax_agent.docs_writer.synthesis_dossier import DOSSIER_NAME, STATE_DB_NAME
 from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
@@ -51,10 +52,17 @@ class WorkspaceService:
                  for run_id in run_ids for e in self.broker.replay_since(run_id) if e.event_type == "step_log"]
         latest = run_ids[-1] if run_ids else None
         run = self.runs.get(latest) if latest else None
+        running = bool(latest and self.runs.is_alive(latest))
+        record = None if running else self.store.outcome(project_id)[0]
+        if record:  # the sealed outcome, not the last telemetry event, is what the display must agree with
+            gap, progress = minimum_gap(record["branches"]), record["progress_total"]
+        else:
+            live = meta.get("telemetry") or {}
+            gap, progress = live.get("d_min"), live.get("progress_total")
         return {
             **meta, "group": verdict_group(meta["status"]), "steps": steps[-MAX_STEPS:], "run_id": latest,
             "has_dossier": (self.store.workspace(project_id) / DOSSIER_NAME).is_file(),
-            "running": bool(latest and self.runs.is_alive(latest)),
+            "running": running, "d_min": gap, "progress_total": progress,
             "approval": run["approval"] if run else None,
             "resumable": meta["status"] in RESUMABLE and self.store.has_state(project_id),
         }
@@ -69,6 +77,8 @@ class WorkspaceService:
                 bound = r["certified_bound"] if r["certified_bound"] is not None else r["nominal"]
                 lines.append(f"Certified {r['name']} {bound:.4f} against {r['comparator']} {r['threshold']:g}.")
             lines += [f"{c['cert_kind']}: {c['causal_brief']}" for c in record["certificates"][:4]]
+            if diagnosis := record.get("diagnosis"):
+                lines.append(diagnosis["summary"])
             lines.append(f"{len(record['assumptions'])} empirical assumptions are on the ledger.")
         return {"project_id": project_id, "tokens_used": 0, "lines": lines}
 

@@ -93,7 +93,7 @@ class RunManager:
         if meta["status"] == AWAITING and record:
             out["approval"] = {
                 "assumptions": record["assumptions"], "pending": record["pending_assumptions"],
-                "assumptions_digest": approval_digest(record["assumptions"]),
+                "assumptions_digest": approval_digest(record["assumptions"]), "reason": record["note"],
             }
         return out
 
@@ -234,6 +234,7 @@ class RunManager:
             self._signals.pop(run_id, None)
 
     def _fail(self, run_id: str, project_id: str, code: str, detail: str, exit_code: int) -> None:
+        self._close(project_id, run_id)
         self.store.update(project_id, status="FAILED", exit_code=exit_code, note=self._scrub(detail))
         self.broker.publish(run_id, "run_failed", {"code": code, "detail": self._scrub(detail), "exit_code": exit_code},
                             terminal=True)

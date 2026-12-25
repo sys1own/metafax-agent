@@ -10,10 +10,11 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from metafax_agent.control.preflight_scope import preflight
+from metafax_agent.control.preflight_scope import preflight, require_buildable
 from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
 from metafax_agent.schemas.metair import InitLock
+from metafax_agent.sim.lattice_materials import material_class
 
 MAX_DIRECTIVE = 8000
 SUPPORTED_DOMAINS = ("OPTICAL", "ACOUSTIC", "MECHANICAL", "THERMAL")
@@ -100,6 +101,9 @@ def compose(directive: str, fields: dict[str, Any], packs: DataPacks) -> Compose
             if material not in packs.solids:
                 raise PreflightRefusalError("REFUSED_UNSUPPORTED_MATERIAL",
                                             f"'{material}' is not a solid in the sealed data pack")
+            stated = base.solid_material
+            if stated and material_class(material) != material_class(stated):
+                raise ConfigError(f"the directive names a {stated} lattice; the field says {material}")
             changes["solid_material"] = material
             applied.append(f"solid material = {material}")
         else:
@@ -123,7 +127,10 @@ def compose(directive: str, fields: dict[str, Any], packs: DataPacks) -> Compose
             changes[key] = scaled
             applied.append(f"tolerance ±{value:g} {unit}")
     if not changes:
+        require_buildable(base, packs)
         return Composed(text, base, ())
     lock = InitLock.model_validate({**base.model_dump(mode="json"), **changes})
     sealed = json.dumps(lock.model_dump(mode="json"), sort_keys=True)
-    return Composed(sealed, preflight(sealed), tuple(applied))
+    composed = preflight(sealed)
+    require_buildable(composed, packs)
+    return Composed(sealed, composed, tuple(applied))

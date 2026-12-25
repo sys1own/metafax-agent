@@ -112,6 +112,12 @@ def render_dossier(workspace: str | Path, db: StateDB) -> str:
              f"Run id: `{run['run_id']}`", f"Probe cycles: {record['cycles']}", ""]
     if record["note"]:
         lines += ["Note: " + cell(record["note"]), ""]
+    if diagnosis := record.get("diagnosis"):
+        lines += ["## Why no design is certified", "", cell(diagnosis["summary"]), ""]
+        if diagnosis["families"]:
+            lines += table(["family", "status", "gap d", "governing refutation"],
+                           [[f["family_id"], f["status"], f["distance"], " ".join(f["reasons"])]
+                            for f in diagnosis["families"]]) + [""]
     lines += ["## Locked inputs", "", "Directive as received:", "", *fenced(directive), "",
               "Sealed INIT_LOCK:", "",
               *fenced(canonical_jcs_bytes({k: v for k, v in lock.items() if k != "directive_text"}).decode(), "json"),

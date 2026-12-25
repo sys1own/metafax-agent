@@ -17,7 +17,7 @@ from metafax_agent.consistency.infeasibility_prover import prove_physical_infeas
 from metafax_agent.control import meta_controller as modes
 from metafax_agent.control.context_compiler import ContextCompiler, render_block_c
 from metafax_agent.control.llm_two_stage import ProbeRequest, Provider
-from metafax_agent.control.preflight_scope import preflight
+from metafax_agent.control.preflight_scope import PARSER_VERSION, preflight, require_buildable
 from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.governance import feedback_transducer as feedback
 from metafax_agent.governance.bidirectional_frontier import (
@@ -64,6 +64,16 @@ Control = Callable[[], "str | None"]
 """Polled between cycles; returns "PAUSE", "STOP" or None."""
 
 
+def minimum_gap(branches: Any) -> float | None:
+    """Smallest gap among searchable families, or among all of them once none is searchable. None without families.
+
+    Takes live `Branch` objects or the branch records of a persisted outcome.
+    """
+    rows = [b if isinstance(b, dict) else {"status": b.status, "distance": b.distance} for b in branches]
+    searchable = [r for r in rows if r["status"] != "PRUNED_SUBSPACE"] or rows
+    return min((r["distance"] for r in searchable), default=None)
+
+
 @dataclass
 class RunOutcome:
     verdict: str
@@ -91,6 +101,13 @@ def material_priors(material: str, domain: str, packs: DataPacks) -> set[str]:
         out.add(f"EMPIRICAL_PRIOR optical constants of {material} (data pack)")
     if material in packs.jca:
         out.add(f"EMPIRICAL_PRIOR JCA acoustic parameters of {material} (data pack)")
+    if domain == "MECHANICAL" and material in packs.solids:
+        rec = packs.solids[material]
+        out.add(f"EMPIRICAL_PRIOR lattice solid {material}: E={rec['e_gpa']:g} GPa, nu={rec['nu']:g}, "
+                f"yield={rec['yield_mpa']:g} MPa (data pack; values stated in the lock override E and nu)")
+        if material == "POSS_SILICA":
+            out.add("EMPIRICAL_PRIOR POSS_SILICA carries converted silica-glass constants: the pack's 923 K "
+                    "ANNEAL_POSS_923K step is not part of the 2GL_POSS process, so as-printed properties are assumed")
     return out
 
 
@@ -249,13 +266,13 @@ class SearchEngine:
 
     def telemetry(self, *, family_id: str = "", delta_p: float = 0.0, zero_reason: str | None = None) -> None:
         """One structured snapshot of the search for live displays. Display only; nothing reads it back."""
-        open_branches = [b for b in self.branches.values() if b.status != "PRUNED_SUBSPACE"] or list(self.branches.values())
         branch = self.branches.get(family_id)
+        usage = usage_totals(self.db)
         self.on_event("telemetry", {
             "cycle": self.cycle, "mode": self.meta.mode, "family_id": family_id,
-            "status": branch.status if branch else "",
-            "d_min": min((b.distance for b in open_branches), default=None), "delta_p": delta_p,
-            "zero_reason": zero_reason, "cache_hit_ratio": usage_totals(self.db)["cache_hit_ratio"],
+            "status": branch.status if branch else "", "d_min": minimum_gap(self.branches.values()), "delta_p": delta_p,
+            "progress_total": self.progress.total(), "zero_reason": zero_reason,
+            "cache_hit_ratio": usage["cache_hit_ratio"] if usage["calls"] else None,
             "spent_usd": self.db.billing_total_usd(), "cap_usd": self.budget.cap_usd,
         })
 
@@ -275,6 +292,10 @@ class SearchEngine:
                 ir = instantiate(entry, self.lock, self.packs)
             except (SchemaFriction, ValidationError):
                 continue
+            default_tool = self.lock.default_toolchain or entry["template"].get("toolchain")
+            if ir.lattice is not None and ir.process[0].operator_id != default_tool:
+                self.say(f"cycle 0 seed {entry['family_id']}: {default_tool} cannot print the locked lattice solid; "
+                         f"starting from {ir.process[0].operator_id} ({ir.lattice.material})")
             ev = self.evaluate(ir)
             self.ledger.remember(ir)
             self._learn(ir)
@@ -305,6 +326,7 @@ class SearchEngine:
         for family, branch in self.branches.items():
             self._persist_pair(family, self.evaluate(branch.ir))
         self.seeded = True
+        self.telemetry()  # the progress ledger now exists, so this carries the seeding credit
         return None
 
     # ---------------------------------------------------------------- verification
@@ -452,6 +474,49 @@ class SearchEngine:
         self.telemetry(family_id=family, delta_p=receipt.total, zero_reason=zero)
 
     # ---------------------------------------------------------------- run
+    def _exhausted_without_priors(self) -> bool:
+        """Nothing is left to search and no empirical prior bears on why."""
+        return bool(self.branches) and all(
+            b.status == "PRUNED_SUBSPACE" and feedback.closure_excludes(b.ir, self.lock) for b in self.branches.values())
+
+    def _pause_note(self) -> str:
+        closed = sorted(f for f, b in self.branches.items() if b.status == "CERTIFIED")
+        still_open = sorted(f for f, b in self.branches.items() if b.open and b.status != "CERTIFIED")
+        if closed:
+            state = f"{', '.join(closed)} already meets every locked constraint and awaits certification"
+        elif still_open:
+            state = f"{len(still_open)} bridgeable families ({', '.join(still_open)}) are ready for Cycle 1+ probing"
+        else:
+            state = "no family is open, and at least one exclusion rests on these priors"
+        return f"{state}; approve the empirical priors to continue"
+
+    def _diagnosis(self, verdict: str) -> dict[str, Any]:
+        """Why a finished run certified nothing, in terms of the refuting bounds and remaining gaps."""
+        families = []
+        for family, branch in sorted(self.branches.items()):
+            ev = self.evaluate(branch.ir)
+            reasons = [c.causal_brief for c in (ev.physics.certificate, ev.process.certificate) if c is not None]
+            if not reasons:
+                reasons = [f"{r.name} is {r.nominal:.4g}; the lock requires {r.comparator} {r.threshold:g}"
+                           for r in ev.physics.results if r.status != "CERTIFIED"]
+            if branch.status == "PRUNED_SUBSPACE":
+                reasons.append(
+                    "No compatible sealed process and no unlocked geometry of this topology certifies (searched in full)."
+                    if branch.ir.lattice is not None else
+                    "No screened operator, order or parameter edit repairs it.")
+            families.append({"family_id": family, "label": branch.label, "status": branch.status,
+                             "distance": branch.distance, "reasons": reasons or ["no certificate was derived"]})
+        if not families:
+            bound = next((e.certificate.causal_brief for _, e in sorted(self.ledger.entries.items())), "")
+            summary = f"No design can exist for this lock. {bound}".strip()
+        elif all(f["status"] == "PRUNED_SUBSPACE" for f in families):
+            summary = f"No design is certified: all {len(families)} reference families are excluded."
+        else:
+            closest = min((f for f in families if f["status"] != "PRUNED_SUBSPACE"), key=lambda f: f["distance"])
+            summary = (f"No design is certified: the search ended as {verdict} after {self.cycle} probe cycles; the "
+                       f"closest open family is {closest['family_id']} at gap d={closest['distance']:.4f}.")
+        return {"summary": summary, "families": families}
+
     def run(self) -> RunOutcome:
         if not self.seeded:
             verdict = self.seed()
@@ -462,7 +527,11 @@ class SearchEngine:
             self.approved = True
         if not self.approved:
             self.checkpoint()
-            return self.finish(PAUSED, note="approve the empirical priors with --approve-assumptions to continue",
+            if self._exhausted_without_priors():
+                return self.finish("FRONTIER_EXHAUSTED_CERTIFIED", note=(
+                    "no assumption approval was needed: every exclusion follows from the analytical closure and the "
+                    "values the lock states"))
+            return self.finish(PAUSED, note=self._pause_note(),
                                pending=sorted(self.assumptions - (self.approved_priors or set())))
         failures = 0
         while True:
@@ -491,7 +560,9 @@ class SearchEngine:
                     continue
                 pareto = self._pareto()
                 verdict = "PARETO_CONVERGED_CERTIFIED" if len(pareto) >= 3 else "GOAL_ACHIEVED_CERTIFIED"
-                return self.finish(verdict, certified=record, pareto=pareto)
+                note = "" if self.cycle else (f"reference family {best.family_id} meets every locked constraint as "
+                                              "seeded at cycle 0, so no model probe was needed")
+                return self.finish(verdict, certified=record, pareto=pareto, note=note)
             previous = self.meta.mode
             mode = self.meta.next_mode(self.branches)
             if mode == modes.PIVOT and previous != modes.PIVOT:
@@ -558,7 +629,10 @@ class SearchEngine:
             "schema_frictions": self.schema_frictions, "epoch_rollovers": self.compiler.rollovers,
             "last_witness": self.last_witness, "witnesses": self.witnesses, "pending_assumptions": pending or [],
         }
+        if certified is None and verdict != PAUSED and verdict not in OPERATOR_VERDICTS.values():
+            record["diagnosis"] = self._diagnosis(verdict)
         self.db.set_metadata("outcome", record)
+        self.telemetry()
         self.say(f"{verdict} (exit {record['exit_code']})")
         return RunOutcome(verdict, record["exit_code"], record)
 
@@ -580,6 +654,7 @@ def run_pipeline(
     lock = preflight(directive)  # refusals happen before anything is created
     merkle = verify_frozen_core()
     packs = DataPacks(packs_dir)
+    require_buildable(lock, packs)
     root = Path(workspace)
     if (root / STATE_DB_NAME).exists():
         raise ConfigError(f"{root} already holds a run; use `metafax resume` or a new workspace")
@@ -612,7 +687,7 @@ def _start(
         db.set_metadata("run", {
             "run_id": uuid.uuid4().hex, "init_lock": lock.model_dump(mode="json"), "init_lock_seal": lock.seal(),
             "data_packs_lock_seal": packs.lock_digest, "frozen_core_merkle": merkle, "max_cycles": max_cycles,
-            "packs_dir": str(Path(packs_dir).resolve()) if packs_dir else None,
+            "packs_dir": str(Path(packs_dir).resolve()) if packs_dir else None, "parser_version": PARSER_VERSION,
         })
         if provider_info:  # saved before the first probe, so an interrupted run resumes with the same provider
             db.set_metadata("provider", provider_info)

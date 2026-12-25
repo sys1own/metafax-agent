@@ -61,6 +61,10 @@ def _finish(action: str, workspace: str, outcome: Any) -> None:
     click.echo(f"dossier: {Path(workspace) / DOSSIER_NAME}")
     if outcome.record["note"]:
         click.echo(f"note: {outcome.record['note']}")
+    if outcome.record["pending_assumptions"]:
+        click.echo("note: pass --approve-assumptions to accept the priors on the ledger")
+    if diagnosis := outcome.record.get("diagnosis"):
+        click.echo(diagnosis["summary"])
     sys.exit(outcome.exit_code)
 
 

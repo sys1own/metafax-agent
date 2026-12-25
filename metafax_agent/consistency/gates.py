@@ -11,6 +11,7 @@ from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.schemas.metair import InitLock, MetaIR
 from metafax_agent.sim import tmm_affine as tmm
 from metafax_agent.sim.evaluate import PhysicsReport, optical_stack
+from metafax_agent.sim.lattice_materials import lattice_material_class
 from metafax_agent.sim.process_dag import ProcessReport, material_id
 
 PHI_ACTIVE_FLOOR = 1e-6
@@ -117,6 +118,10 @@ def consistency_level(ir: MetaIR, lock: InitLock, packs: DataPacks, physics: Phy
         _, applied = forward_state(ir, packs)
     except WiringError as exc:
         return 0, f"unit/port mismatch: {exc}"
+    if ir.lattice is not None:
+        allowed = lattice_material_class(lock, packs)
+        if allowed is not None and ir.lattice.material not in allowed:
+            return 0, f"lattice solid {ir.lattice.material} is not the locked solid"
     # Level 2: bounds and MILP
     if process.status != "FEASIBLE" or physics.status != "CERTIFIED":
         return 1, f"process={process.status}, physics={physics.status}"

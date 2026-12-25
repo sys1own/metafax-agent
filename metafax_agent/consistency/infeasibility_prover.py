@@ -8,6 +8,8 @@ from metafax_agent.schemas.certificates import PhysicalBoundViolation
 from metafax_agent.schemas.errors import SealingError
 from metafax_agent.schemas.metair import InitLock
 from metafax_agent.sim import homogenization as hom
+from metafax_agent.sim.lattice_materials import lattice_material_class, patterning_operators
+from metafax_agent.sim.process_dag import material_id
 
 
 def _violation(lock: InitLock, name: str, bound: float, requested: float, unit: str, brief: str,
@@ -55,7 +57,7 @@ def prove_physical_infeasibility(lock: InitLock, packs: DataPacks) -> PhysicalBo
                               f"A passive structure cannot exceed unit {target.name}.")
         if target.name in ("e_star_gpa", "e_star_rel") and target.comparator == ">=":
             rho = lock.relative_density if lock.relative_density is not None else lock.relative_density_max
-            rec = packs.solids.get(lock.solid_material or "")
+            rec = packs.solids.get(material_id(lock.solid_material or ""))
             e_s = lock.solid_e_gpa or (rec and rec["e_gpa"])
             nu_s = lock.solid_nu if lock.solid_nu is not None else (rec and rec["nu"])
             if rho is None or not e_s or nu_s is None:
@@ -93,6 +95,8 @@ def prove_physical_infeasibility(lock: InitLock, packs: DataPacks) -> PhysicalBo
                    if o.op_class == "DEPOSITION" and o.deposits_material in mats]
         else:
             ops = [o for o in packs.operators.values() if o.op_class in ("PATTERNING", *dep_classes)]
+            if lock.physics_domain == "MECHANICAL" and (allowed := lattice_material_class(lock, packs)):
+                ops = patterning_operators(packs, allowed) or ops
         if ops:
             min_t = min(o.t_process_k for o in ops)
             if lock.process_t_max_k < min_t - 1e-9:

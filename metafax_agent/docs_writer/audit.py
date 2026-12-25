@@ -78,7 +78,8 @@ def _audit(root: Path, packs_dir: str | Path | None) -> dict[str, Any]:
     lock = InitLock.model_validate(run["init_lock"])
     _check(lock.seal() == manifest.init_lock_seal, "INIT_LOCK seal mismatch")
     try:
-        _check(preflight((root / DIRECTIVE_NAME).read_text(encoding="utf-8")).seal() == manifest.init_lock_seal,
+        directive = (root / DIRECTIVE_NAME).read_text(encoding="utf-8")
+        _check(preflight(directive, run.get("parser_version", 1)).seal() == manifest.init_lock_seal,
                "the directive no longer yields the sealed INIT_LOCK")
     except MetafaxError as exc:
         raise SealingError(f"directive re-check failed: {exc}") from exc
