@@ -20,7 +20,12 @@ from metafax_agent.schemas.metair import (
 )
 from metafax_agent.schemas.search import LocalProbeProposal
 from metafax_agent.sim.evaluate import architecture_digest
-from metafax_agent.sim.lattice_materials import lattice_material_class, patterning_operators
+from metafax_agent.sim.lattice_materials import (
+    annealed,
+    lattice_material_class,
+    patterning_operators,
+    unconverted,
+)
 from metafax_agent.sim.process_dag import material_id
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 
@@ -154,7 +159,7 @@ def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> Met
         return MetaIR(
             family_id=family["family_id"], family_label=family["label"], physics_domain="MECHANICAL",
             morphology_class=family["morphology_class"], substrate=lock.substrate, lattice=lattice,
-            process=_steps([(op.operator_id, "lattice", None)]),
+            process=annealed(_steps([(op.operator_id, "lattice", None)])),
         )
     if kind == "acoustic":
         layer = LayerSpec(material=t["material"], thickness_nm=t["thickness_mm"] * 1e6)
@@ -239,7 +244,7 @@ def _substitute(ir: MetaIR, op: ProcessOperatorSpec, packs: DataPacks, lock: Ini
         process.append(step)
     if not changed:
         raise SchemaFriction(f"{op.operator_id} has no step it can replace in this process")
-    return _with(ir, process=process, lattice=lattice)
+    return _with(ir, process=list(annealed(process)) if lattice is not None else process, lattice=lattice)
 
 
 def coating_operators(lock: InitLock, packs: DataPacks) -> set[str]:
@@ -267,7 +272,10 @@ def _invert(ir: MetaIR, pair: tuple[str, str], lock: InitLock, packs: DataPacks)
             raise SchemaFriction("cannot exchange operator blocks of different size")
         for i, j in zip(a, b):
             ordered[i], ordered[j] = ordered[j], ordered[i]
-    return _restack(ir, ordered)
+    out = _restack(ir, ordered)
+    if unconverted(out):
+        raise SchemaFriction("a conversion anneal cannot move ahead of the printing it converts")
+    return out
 
 
 def _swap_material(ir: MetaIR, old: str, new: str, lock: InitLock, packs: DataPacks) -> MetaIR:

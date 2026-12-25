@@ -8,7 +8,12 @@ from metafax_agent.schemas.certificates import PhysicalBoundViolation
 from metafax_agent.schemas.errors import SealingError
 from metafax_agent.schemas.metair import InitLock
 from metafax_agent.sim import homogenization as hom
-from metafax_agent.sim.lattice_materials import lattice_material_class, patterning_operators
+from metafax_agent.sim.lattice_materials import (
+    CONVERSION_ANNEALS,
+    lattice_material_class,
+    patterning_operators,
+    route_t_k,
+)
 from metafax_agent.sim.process_dag import material_id
 
 
@@ -107,4 +112,15 @@ def prove_physical_infeasibility(lock: InitLock, packs: DataPacks) -> PhysicalBo
                     f"compatible sealed-pack fabrication operator temperature {min_t:g} K ({', '.join(lowest[:3])}); "
                     "infeasible within the sealed data pack.",
                     ("process_t_max_k", "sealed_pack_operator_t_min"), min_operator_t_k=min_t)
+            if lock.physics_domain == "MECHANICAL":  # every print that fits still has to be finished
+                floor = min(route_t_k(o, packs) for o in ops)
+                if lock.process_t_max_k < floor - 1e-9:
+                    op = min(ops, key=lambda o: (route_t_k(o, packs), o.operator_id))
+                    return _violation(
+                        lock, "PROCESS_WINDOW_THERMAL_FLOOR", floor, lock.process_t_max_k, "K",
+                        f"No sealed process finishes this lattice solid below {floor:g} K: {op.operator_id} prints at "
+                        f"{op.t_process_k:g} K, but {op.deposits_material} has its properties only after "
+                        f"{CONVERSION_ANNEALS[op.operator_id]}. The locked process temperature ceiling is "
+                        f"{lock.process_t_max_k:g} K; infeasible within the sealed data pack.",
+                        ("process_t_max_k", "sealed_pack_operator_t_min"), min_operator_t_k=floor)
     return None

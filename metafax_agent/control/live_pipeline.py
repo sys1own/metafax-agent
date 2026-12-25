@@ -106,8 +106,8 @@ def material_priors(material: str, domain: str, packs: DataPacks) -> set[str]:
         out.add(f"EMPIRICAL_PRIOR lattice solid {material}: E={rec['e_gpa']:g} GPa, nu={rec['nu']:g}, "
                 f"yield={rec['yield_mpa']:g} MPa (data pack; values stated in the lock override E and nu)")
         if material == "POSS_SILICA":
-            out.add("EMPIRICAL_PRIOR POSS_SILICA carries converted silica-glass constants: the pack's 923 K "
-                    "ANNEAL_POSS_923K step is not part of the 2GL_POSS process, so as-printed properties are assumed")
+            out.add("EMPIRICAL_PRIOR POSS_SILICA has silica-glass constants only after ANNEAL_POSS_923K; anneal "
+                    "shrinkage is not modelled, so lattice dimensions are as annealed")
     return out
 
 
@@ -507,8 +507,11 @@ class SearchEngine:
             families.append({"family_id": family, "label": branch.label, "status": branch.status,
                              "distance": branch.distance, "reasons": reasons or ["no certificate was derived"]})
         if not families:
-            bound = next((e.certificate.causal_brief for _, e in sorted(self.ledger.entries.items())), "")
-            summary = f"No design can exist for this lock. {bound}".strip()
+            cert = next((e.certificate for _, e in sorted(self.ledger.entries.items())), None)
+            lead = ("No design can be built for this lock with the sealed processes."
+                    if cert is not None and getattr(cert, "bound_name", "") == "PROCESS_WINDOW_THERMAL_FLOOR"
+                    else "No design can exist for this lock.")
+            summary = f"{lead} {cert.causal_brief if cert else ''}".strip()
         elif all(f["status"] == "PRUNED_SUBSPACE" for f in families):
             summary = f"No design is certified: all {len(families)} reference families are excluded."
         else:

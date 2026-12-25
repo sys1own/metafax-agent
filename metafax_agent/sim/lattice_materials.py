@@ -7,8 +7,10 @@ never silently inherits a ceramic modulus.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from metafax_agent.data_packs.loader import DataPacks
-from metafax_agent.schemas.metair import InitLock, ProcessOperatorSpec
+from metafax_agent.schemas.metair import InitLock, MetaIR, ProcessOperatorSpec, ProcessStep
 from metafax_agent.sim.process_dag import material_id
 
 SILICA_CLASS = frozenset({"FUSED_SILICA", "SiO2", "POSS_SILICA"})
@@ -22,6 +24,34 @@ MODULUS_MATCH = 1.5
 """A sealed solid stands in for a stated E_s only when the two moduli agree within this factor."""
 CONTRADICTION = 3.0
 """A stated E_s this far from the named solid's sealed modulus describes some other material."""
+CONVERSION_ANNEALS = {"2GL_POSS": "ANNEAL_POSS_923K"}
+"""Printing steps whose solid only has its data-pack properties after a furnace step."""
+
+
+def annealed(process: Iterable[ProcessStep]) -> tuple[ProcessStep, ...]:
+    """A lattice process with each conversion anneal directly after the printing that needs it, and none left over."""
+    steps: list[tuple[str, str, int | None]] = []
+    for step in process:
+        if step.target == "lattice" and step.operator_id in CONVERSION_ANNEALS.values():
+            continue
+        steps.append((step.operator_id, step.target, step.layer_index))
+        if step.target == "lattice" and (anneal := CONVERSION_ANNEALS.get(step.operator_id)):
+            steps.append((anneal, "lattice", None))
+    return tuple(ProcessStep(step_id=f"s{i}", operator_id=o, target=t, layer_index=x) for i, (o, t, x) in enumerate(steps))
+
+
+def unconverted(ir: MetaIR) -> bool:
+    """Whether a printed solid is missing, or precedes, the anneal that gives it its properties."""
+    return any(
+        step.target == "lattice" and (anneal := CONVERSION_ANNEALS.get(step.operator_id)) is not None
+        and not any(later.operator_id == anneal for later in ir.process[i + 1:])
+        for i, step in enumerate(ir.process))
+
+
+def route_t_k(op: ProcessOperatorSpec, packs: DataPacks) -> float:
+    """The hottest step needed to turn this operator's print into its finished solid."""
+    anneal = CONVERSION_ANNEALS.get(op.operator_id)
+    return max(op.t_process_k, packs.operator(anneal).t_process_k) if anneal else op.t_process_k
 
 
 def patterning_operators(packs: DataPacks, materials: frozenset[str] | None = None) -> list[ProcessOperatorSpec]:
@@ -30,7 +60,7 @@ def patterning_operators(packs: DataPacks, materials: frozenset[str] | None = No
         (op for op in packs.operators.values()
          if op.op_class == "PATTERNING" and op.deposits_material
          and (materials is None or op.deposits_material in materials)),
-        key=lambda op: (op.t_process_k, op.operator_id))
+        key=lambda op: (route_t_k(op, packs), op.operator_id))
 
 
 def material_class(name: str) -> frozenset[str]:

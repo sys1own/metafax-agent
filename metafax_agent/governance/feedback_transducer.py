@@ -22,7 +22,7 @@ from metafax_agent.governance.design_space import (
     locked_materials,
     tunable_parameters,
 )
-from metafax_agent.schemas.metair import InitLock, MetaIR, ProcessOperatorSpec
+from metafax_agent.schemas.metair import InitLock, MetaIR, ProcessOperatorSpec, ProcessStep
 from metafax_agent.schemas.search import (
     CandidateBridgeLever,
     DirectionalSensitivity,
@@ -30,7 +30,7 @@ from metafax_agent.schemas.search import (
     LocalProbeProposal,
 )
 from metafax_agent.sim.evaluate import evaluate_physics
-from metafax_agent.sim.lattice_materials import lattice_material_class, patterning_operators
+from metafax_agent.sim.lattice_materials import annealed, lattice_material_class, patterning_operators
 from metafax_agent.sim.lattice_mechanics import MAX_SLENDERNESS, MIN_BUCKLING_MARGIN, evaluate_lattice
 from metafax_agent.sim.process_dag import Conflict, find_conflicts
 
@@ -75,7 +75,12 @@ def _clears(ir: MetaIR, lock: InitLock, packs: DataPacks, probe: LocalProbePropo
         edited = apply_proposal(ir, probe, lock, packs)
     except (SchemaFriction, ValidationError):
         return False
-    return not any(c.kind == kind for c in find_conflicts(edited, packs, process_t_max_k=lock.process_t_max_k))
+    after = find_conflicts(edited, packs, process_t_max_k=lock.process_t_max_k)
+    if ir.lattice is not None and any(c.kind == "thermal" for c in after):  # e.g. a swap that brings an anneal
+        before = find_conflicts(ir, packs, process_t_max_k=lock.process_t_max_k)
+        if not any(c.kind == "thermal" for c in before):
+            return False
+    return not any(c.kind == kind for c in after)
 
 
 def process_levers(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[CandidateBridgeLever]:
@@ -199,8 +204,9 @@ def _with_lattice(ir: MetaIR, op: ProcessOperatorSpec, rho: float, angle: float,
     data = ir.model_dump()
     data["lattice"].update(material=op.deposits_material, relative_density=rho, inclination_deg=angle, feature_um=feature)
     for step in data["process"]:
-        if step["target"] == "lattice":
+        if step["target"] == "lattice" and step["operator_id"] == ir.process[0].operator_id:
             step["operator_id"] = op.operator_id
+    data["process"] = [s.model_dump() for s in annealed(ProcessStep.model_validate(x) for x in data["process"])]
     return MetaIR.model_validate(data)
 
 
