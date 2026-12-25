@@ -1,0 +1,7 @@
+# The pure-std simulation runtime is its own zero-dependency workspace member. The byte-locked
+# hypo_verify/_native crate (inherited, see FROZEN_CORE.lock) is excluded so building the runtime
+# never needs crates.io.
+[workspace]
+members = ["metafax_agent/sim/rust_runtime"]
+exclude = ["metafax_agent/hypo_verify/_native"]
+resolver = "2"

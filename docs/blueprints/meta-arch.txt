@@ -1,0 +1,677 @@
+Deep Research & Master Technical Blueprint: Metafax-Arch — Formal Verification Core, Analytical Metamaterial Physics, and Fabrication Process-Sequence Simulator
+1. Mission & Positive Scientific Scope
+The contemporary landscape of materials science is undergoing a pivotal transition, driven by roadmaps such as the 2026 Metamaterials Commercialisation Roadmap, which emphasize the urgent need to migrate from passive, laboratory-scale wave-control demonstrations to scalable, reconfigurable, and commercial-grade structures [cite: 1, 2, 3]. Active and architected metamaterials leverage physical structure rather than chemical composition to achieve extraordinary properties, holding profound implications for modern robotics, sensing, and aerospace engineering [cite: 4, 5]. However, the realization of these advanced structures is severely bottlenecked by the design-to-fabrication gap.
+Metafax-Arch (metafax-agent) addresses this bottleneck directly. It is engineered as a local, deterministic, crash-resumable computational formal-verification and design-simulation workspace. Its domain encompasses civilian academic and industrial architected materials, specifically targeting optical/photonic layered composites, acoustic/phononic resonators, mechanical architected lattices, and thermal/passive RF metasurfaces. Crucially, Metafax-Arch operates on an epistemic posture of Falsification-First Conditional Feasibility. It functions as an abstract computational verifier that formally certifies necessary physical, geometric, tolerance, and process-compatibility conditions. By explicitly excluding full 3D spatial partial differential equation (PDE) mesh solvers, finite-element methods (FEM), and finite-difference time-domain (FDTD) techniques, the architecture maintains a lightweight, checksum-locked verification kernel dependent strictly on analytical and semi-analytical bounds.
+2. Frontier Audit of Analytical Metamaterials & Fabrication Process Verification (2024–2026)
+2.1 The Design-to-Fabrication Gap in Metamaterials
+Purely physics-driven inverse design paradigms—ranging from topology optimization to generative neural surrogates—frequently generate metamaterial topologies that are mathematically optimal within the simulation domain but physically unrealizable in the cleanroom. This failure stems from a systemic neglect of standard manufacturing constraints. Unprintable micro-features, violated aspect ratios, etch-selectivity conflicts, and thermal-budget destruction of previously deposited polymers routinely compromise inverse-designed architectures [cite: 6, 7].
+Recent literature highlights the severity of these constraints in additive manufacturing. Two-photon polymerization (2PP) and direct laser writing (DLW) are state-of-the-art for fabricating submicrometric 3D features, enabling the creation of intricate silica glass diffractive micro-optics and temperature-responsive hydrogel actuators [cite: 8, 9, 10]. However, 2PP introduces severe, process-induced geometric deviations. Variations in local laser exposure doses and crosslinking densities induce significant polymerization shrinkage. Research indicates that while high aspect-ratio structures may maintain lateral shrinkage below 4%, longitudinal shrinkage can escalate to 61.7%, fundamentally altering the geometric fidelity required for resonant metamaterials [cite: 8, 11, 12].
+To bridge this design-to-fabrication gap, the field is advancing toward manufacturing-aware inverse design. Frameworks now integrate computational mechanics with process constraints directly. For instance, the Manufacturing-Aware Deviation Encoding (MADE) vector parameterizes process-specific geometric deviations into surrogate models [cite: 13], while diffusion models like DiffMeta incorporate spectral alignment loss alongside fabrication constraints to optimize tri-layer metal-insulator-metal structures [cite: 14, 15]. In structural elasticity, inverse-design frameworks enforce geometry regularization through connectivity filtering and corner filleting to satisfy standard subtractive and additive limits [cite: 16]. Furthermore, large-scale metasurface designs increasingly map discrete structural configurations and practical fabrication constraints onto Ising or Quadratic Unconstrained Binary Optimization (QUBO) formulations to ensure real-world viability [cite: 17, 18, 19].
+2.2 Boundary of Analytical & Semi-Analytical Metamaterial Physics
+Because Metafax-Arch categorically excludes arbitrary 3D FEM/FDTD solvers, it must map precisely which metamaterial classes admit rigorous closed-form, transfer-matrix, equivalent-circuit, or analytical homogenization models. These models are only valid under strict physical regimes, which the verification core must enforce as formal domain-of-validity constraints.
+The fundamental validity condition for effective-medium and spatiotemporal homogenization is the quasi-static limit, defined by the ratio of the unit cell dimension 
+a
+a
+ to the operating wavelength 
+λ
+λ
+. When 
+a
+/
+λ
+≪
+1
+a/λ≪1
+, the metamaterial behaves as a homogeneous bulk medium. However, as 
+a
+a
+ approaches 
+λ
+λ
+, nonlocal effects and spatial dispersion dominate [cite: 20, 21]. Recent multipole-matched asymptotic homogenization methods provide closed-form expressions for phase and group velocity that capture spatial and frequency dispersion up to this threshold limit [cite: 22, 23, 24]. If a design operates where 
+a
+/
+λ
+>
+τ
+qs
+a/λ>τ 
+qs
+​
+ 
+, the analytical core must generate a RegimeValidityWitness and refuse certification.
+For acoustic and phononic metamaterials, such as space-coiling channels and highly tortuous perforated foams, the Johnson-Champoux-Allard (JCA) equivalent-fluid model serves as the standard analytical boundary [cite: 25, 26]. The JCA framework characterizes sound propagation through porous media using five macroscopic parameters: porosity 
+ϕ
+ϕ
+, static flow resistivity 
+σ
+σ
+, tortuosity 
+α
+∞
+α 
+∞
+​
+ 
+, viscous characteristic length 
+Λ
+Λ
+, and thermal characteristic length 
+Λ
+′
+Λ 
+′
+ 
+ [cite: 27]. These parameters populate transfer-matrix algorithms to predict broadband sound absorption accurately, bypassing the need for computationally expensive Navier-Stokes fluid-structure interaction meshes [cite: 28, 29].
+In the domain of mechanical and elastic metamaterials, effective stiffness tensors are rigorously bounded by topology-agnostic mathematical limits. The Milton-Cherkaev (or Cherkaev-Lurie-Milton, CLM) theorem establishes universal shift relations for effective elastic compliances in planar and 3D composites. These bounds define the mathematically realizable space of elasticity tensors under any lamination or microstructural arrangement [cite: 30, 31]. The Milton-Cherkaev classification is essential for verifying extreme anisotropic elasticity, such as the massive shear stiffness variations observed in pentamode-like structures and Twin T-graphene monolayers [cite: 32, 33, 34]. A synthesized stiffness tensor that violates CLM bounds is physically impossible, allowing the verifier to formally refute the design instantly.
+2.3 Formal Representations of Multi-Step Fabrication Sequences
+Multi-step micro/nanofabrication is fundamentally a directed acyclic graph (DAG) of sequential material additions, modifications, and subtractions. Formal verification of this sequence requires mapping the process flow onto cleanroom compatibility ontologies that enforce temporal precedence, chemical compatibility, and thermal-budget constraints [cite: 35, 36].
+Thermal budget management is a dominant constraint. Successive processing steps expose previously deposited layers to elevated temperatures, which can induce stress deformation, dopant interdiffusion, and material degradation [cite: 37]. The cumulative thermal dose is modeled via the Arrhenius equation:
+D
+thermal
+=
+∫
+A
+exp
+⁡
+(
+−
+E
+a
+k
+B
+T
+(
+t
+)
+)
+d
+t
+D 
+thermal
+​
+ =∫Aexp(− 
+k 
+B
+​
+ T(t)
+E 
+a
+​
+ 
+​
+ )dt
+
+Process DAGs are limited by the lowest thermal failure threshold of all preceding layers. For example, while standard MEMSCAP PolyMUMPs processes utilize 1050°C to 1200°C epitaxial steps for doping and stress-relieving micro-structural polysilicon [cite: 38, 39], monolithic CMOS-MEMS integration often restricts back-end-of-line (BEOL) processes to much lower temperatures to protect underlying integrated circuits [cite: 36, 40]. Consequently, silicon-germanium (poly-SiGe) layers are often deposited via LPCVD at restricted temperatures of 375°C to 450°C [cite: 41, 42]. A formal fabrication DAG must mathematically prove that the temperature sequence 
+T
+peak
+(
+t
+)
+T 
+peak
+​
+ (t)
+ remains bounded below the survival thresholds of all extant structural components.
+2.4 Tolerance-Robust & Worst-Case Interval Certification
+Manufacturing processes are inherently stochastic. Sub-micron dimensional variations (
+±
+Δ
+±Δ
+) can rapidly erase the narrow-band resonances required for optical and acoustic metamaterials. To certify performance margins, Metafax-Arch relies on outward-rounded interval arithmetic and affine arithmetic.
+In multilayer systems (e.g., thin-film optical coatings, 1D phononic bandgaps), classical transfer-matrix methods (TMM) suffer from severe numerical instability—specifically exponential blowup—when dealing with thick structures, evanescent fields, or highly absorbing media [cite: 43]. Furthermore, naive interval arithmetic applied to consecutive matrix multiplications introduces the "interval wrapping effect," where estimated bounds expand unphysically across 10 to 50 layers, resulting in vacuous certifications.
+To circumvent this, state-of-the-art deterministic global optimization relies on scattering matrices (S-matrices) combined via the Redheffer Star Product (
+⋆
+⋆
+) [cite: 44, 45, 46]. The Redheffer star product mathematically decouples wave amplitudes, maintaining dissipativity, unitarity, and absolute numerical stability layer-by-layer without direct matrix inversion of exponentially growing terms [cite: 47, 48, 49, 50, 51, 52, 53]. When this S-matrix formulation is augmented with Affine Arithmetic or Taylor models—which preserve the linear correlations of manufacturing deviations across layers—the verification core can establish rigorous, tight interval bounds for worst-case cost functions, enabling true tolerance-robust certification [cite: 54, 55, 56, 57, 58, 59, 60].
+3. Unified Taxonomy & Minimal Universal Mathematical Archetypes
+Metafax-Arch transfers approximately 65–70% of its infrastructure from existing verification workspaces (artifax-agent and biofax-agent), inheriting a highly proven baseline. This includes the strict 6-layer acyclic DAG, the checksum-locked verification core bounded by exact 
+Q
+7
+Q 
+7
+ 
+ SI unit algebra, and five Universal Mathematical Archetypes: ALGEBRAIC_CLOSURE, PARAM_SWEEP, ODE_PDE, FIXED_POINT, and MONTE_CARLO.
+To incorporate architected metamaterials and multi-step fabrication verification without introducing disorganized, special-case code sprawl, we formally define five new, orthogonal Universal Mathematical Archetypes.
+3.1 New Universal Archetype Definitions
+6. EFFECTIVE_MEDIUM_HOMOGENIZATION
+This archetype computes the effective optical, acoustic, thermal, and mechanical tensors from unit cell constituent properties and volume fractions.
+Mathematical formulation: Implements exact rational evaluations for Maxwell-Garnett and Bruggeman mixing rules, Johnson-Champoux-Allard (JCA) macroscopic parameters [cite: 27], and Gibson-Ashby scaling laws for cellular solids.
+Validity Enclosures: Before computation, this archetype enforces strict analytical inequalities. It verifies the sub-wavelength quasi-static limit 
+a
+/
+λ
+≤
+τ
+qs
+a/λ≤τ 
+qs
+​
+ 
+ to prevent spatial dispersion drift [cite: 20, 21]. It enforces Kramers-Kronig relations for causality and passivity in electromagnetic dispersion, and evaluates the Hashin-Shtrikman and Milton-Cherkaev (CLM) bounds to ensure mechanical tensor realizability [cite: 30, 31].
+7. TRANSFER_MATRIX_LAYER_STACK
+This archetype certifies 1D/layered wave propagation (optical, acoustic, RF) over declared frequency (
+ω
+ω
+) and angular (
+θ
+θ
+) spans using complex interval and affine enclosures.
+Mathematical formulation: Exclusively rejects standard 
+A
+B
+C
+D
+ABCD
+ transfer matrices in favor of Scattering Matrices. Layer concatenation is executed via the Redheffer Star Product [cite: 46, 47]:
+S
+11
+=
+S
+11
+(
+a
+)
++
+S
+12
+(
+a
+)
+[
+I
+−
+S
+11
+(
+b
+)
+S
+22
+(
+a
+)
+]
+−
+1
+S
+11
+(
+b
+)
+S
+21
+(
+a
+)
+S 
+11
+​
+ =S 
+11
+(a)
+​
+ +S 
+12
+(a)
+​
+ [I−S 
+11
+(b)
+​
+ S 
+22
+(a)
+​
+ ] 
+−1
+ S 
+11
+(b)
+​
+ S 
+21
+(a)
+​
+ 
+
+This inherently preserves dissipativity and avoids numerical overflow for evanescent modes [cite: 49].
+Validity Enclosures: Energy conservation is rigorously checked via the constraint 
+∣
+R
+∣
+2
++
+∣
+T
+∣
+2
+≤
+1
+∣R∣ 
+2
+ +∣T∣ 
+2
+ ≤1
+.
+8. LATTICE_MECHANICS_CLOSURE
+Dedicated to architected cellular solids, this archetype performs analytical beam/truss homogenization for truss, octet, auxetic, and rigid-fold origami geometries.
+Mathematical formulation: Evaluates interval-bounded sparse linear algebraic closures for structural stiffness, Poisson's ratio, and self-intersection.
+Validity Enclosures: Computes critical Euler buckling loads and von Mises yield envelopes, guarded by explicit strut slenderness limits (
+t
+/
+L
+≪
+1
+t/L≪1
+).
+9. PROCESS_COMPATIBILITY_DAG
+This archetype transforms the ordered fabrication process sequence into an exact Mixed-Integer Linear Programming (MILP) or Satisfiability Modulo Theories (SMT) precedence graph.
+Mathematical formulation: Solves directed graphs checking for temporal precedence, monotonically decreasing thermal-budget limits (Arrhenius tracking), chemical etch selectivity, and minimum-feature aspect-ratio tracking [cite: 36, 37].
+Conflict Extraction: Provides native Irreducible Infeasible Subsystem (IIS) extraction to pinpoint exactly which processing steps violate the fabrication envelope (e.g., an SU-8 polymer layer destroyed by a subsequent 1000°C anneal).
+10. TOLERANCE_INTERVAL_CERT
+A meta-archetype that wraps the physical evaluation archetypes to verify performance over a multi-dimensional manufacturing tolerance box 
+[
+p
+0
+−
+Δ
+,
+p
+0
++
+Δ
+]
+[p 
+0
+​
+ −Δ,p 
+0
+​
+ +Δ]
+.
+Mathematical formulation: Mitigates the interval wrapping effect using Affine Arithmetic: 
+x
+^
+=
+x
+0
++
+∑
+i
+=
+1
+n
+x
+i
+ϵ
+i
+x
+^
+ =x 
+0
+​
+ +∑ 
+i=1
+n
+​
+ x 
+i
+​
+ ϵ 
+i
+​
+ 
+, where 
+ϵ
+i
+∈
+[
+−
+1
+,
+1
+]
+ϵ 
+i
+​
+ ∈[−1,1]
+ tracks correlated deviations [cite: 55, 56].
+Verification: Guarantees worst-case performance margins, certifying that yield remains within specifications despite allowable dimensional, material, and alignment fluctuations.
+3.2 Archetype Lowering and Regime Refusal
+Every target task defined in the positive scope mathematically lowers into compositions of these 10 archetypes. For example, a broadband optical anti-reflection stack lowers into TRANSFER_MATRIX_LAYER_STACK wrapped by TOLERANCE_INTERVAL_CERT and PARAM_SWEEP (for 
+λ
+λ
+ and 
+θ
+θ
+). A 3D printed mechanical auxetic lattice lowers into LATTICE_MECHANICS_CLOSURE combined with a PROCESS_COMPATIBILITY_DAG asserting 2PP spatial resolution and shrinkage limits [cite: 8, 11].
+Crucially, the architecture features a fail-closed preflight regime. If a user queries the verification of arbitrary 3D non-periodic resonant scattering (e.g., an arbitrary optical metasurface lens requiring full-wave FDTD for spatial phase-mapping), the preflight parser detects the lack of a suitable analytical archetype and immediately halts with a REFUSED_OUT_OF_REGIME exit code (3). This structural refusal guarantees the computational verifier never attempts to simulate beyond its mathematically bounded trusted base.
+4. Canonical MetaIR, Typed Intermediate Fabrication State & Architecture Blueprint
+4.1 Typed Intermediate Fabrication State Contract (MaterialProcessState)
+To solve the "arbitrary method combination" problem—where users might specify a mathematically valid but physically nonsensical sequence of cleanroom steps—Metafax-Arch defines an exact canonical state vector. Every unit fabrication process consumes and emits a frozen Pydantic v2 MaterialProcessState.
+Python
+# schemas/process_state.py (Draft Outline)
+from pydantic import BaseModel, Field
+from typing import List, Optional
+
+class AffineIntervalBox(BaseModel):
+    nominal: float
+    error_terms: dict[str, float] # Correlated affine error terms
+
+class MaterialProcessState(BaseModel):
+    topology_descriptor: str = Field(..., description="Bulk, ThinFilm, Patterned, Lattice, or BondedStack")
+    constituent_materials: List[str] = Field(..., description="Ordered material IDs linked to offline BLAKE3 data packs")
+    thickness_profile: AffineIntervalBox
+    T_max_survived: float = Field(..., description="Maximum cumulative thermal ceiling (K) survived by current stack")
+    chemical_resistance_vector: dict[str, bool] = Field(..., description="Resistance to specific plasmas and solvents")
+    alignment_tolerance_box: AffineIntervalBox = Field(..., description="Accumulated overlay alignment error")
+    min_feature_size: float = Field(..., description="Current smallest unresolved spatial dimension")
+    
+    class Config:
+        frozen = True
+This strict typing ensures that the physical properties of the metamaterial stack are deterministically updated. If an optical lithography step leaves the chemical_resistance_vector vulnerable to hydrofluoric acid, a subsequent unmasked wet-etch process will fail validation instantly.
+4.2 Process Operator Library Contract (ProcessOperatorSpec)
+Arbitrary combinations of unit fabrication processes (spin-coat, 2PP, ALD, selective etching, wafer bonding) compose strictly via typed operator contracts.
+Python
+# schemas/metair.py (Draft Outline)
+class ProcessOperatorSpec(BaseModel):
+    operator_id: str
+    pre_conditions: dict # Must match against MaterialProcessState (e.g., top layer must be photoresist)
+    continuous_params: dict # T, P, t, dose, rate
+    post_conditions: dict # Algebraic updates to state
+    tolerance_transfer_laws: dict # How variations widen the alignment_tolerance_box
+By enforcing these pre- and post-conditions, unverified recipe gluing is mathematically prohibited.
+4.3 Exact Solver & Rust Runtime Architecture
+The computational heavy lifting occurs in a pure-std portable Rust runtime (metafax_agent/sim/rust_runtime/), completely decoupled from Python to ensure standalone exportability and strict determinism.
+Mathematical Task	Chosen Solver Stack (MIT/Apache-2.0)	Engineering Trade-off Justification
+Process-DAG Verification & Conflict Proofs	SCIP 10.0 + SoPlex 8.0	MILP over SMT (Z3). While Z3 excels at open logic, SCIP is a premier deterministic rational MILP solver. SCIP natively provides native MIP Irreducible Infeasible Subsystem (IIS) extraction, allowing Metafax to generate human-readable conflict proofs (e.g., "Step 3 conflicts with Step 5 thermal budget") instantly.
+Convex Physical-Bound Checks	Clarabel.rs	Pure-Rust interior-point solver for SOCP and exponential cones. Provides exact boundaries for Hashin-Shtrikman and Milton-Cherkaev limits without the heavy C++ overhead of external solvers.
+Layer Stack Transfer Matrices	Custom Redheffer S-Matrix Core	Affine arithmetic over standard Intervals. In 10–50 layer optical stacks, standard interval arithmetic causes exponential bound inflation. Affine arithmetic preserves error correlation, keeping interval bounds tight and physically meaningful [cite: 55, 56].
+Multi-objective Optimization	NSGA-II (Pure Rust)	Efficiently computes cross-domain Pareto frontiers (e.g., optical bandwidth vs. fabrication step count and thermal budget).
+32-Point Differential Parity Strategy (sim/parity_32pt.py):
+To guarantee absolute determinism, Metafax-Arch implements a mandatory parity gate before any certification or export. An independent Python reference oracle evaluates 32 orthogonal phase-space vectors covering complex transfer matrices, homogenization tensors, process-DAG MILP verdicts, and interval tolerance boxes. The pure Rust runtime must match the Python arbitrary-precision oracle to a stringent exactness threshold. A mismatch triggers exit code 6 (checksum mismatch), ensuring silent numerical drift never corrupts a certificate.
+4.4 Re-Mapped Epistemic Gates, Consistency Gates, and Refutation Certificates
+The 8 Epistemic Gates:
+Φ
+lock
+Φ 
+lock
+​
+ 
+: Proves claim entailment. Ensures no continuous parameter constraint has been silently weakened to achieve a solution.
+Φ
+nonvac
+Φ 
+nonvac
+​
+ 
+: Verifies non-vacuity (the metamaterial has non-zero volume and the DAG has 
+≥
+1
+≥1
+ step).
+Φ
+pure
+Φ 
+pure
+​
+ 
+: Ensures observational purity, separating genuine physical bounds from empirical data clamping.
+Φ
+fid
+Φ 
+fid
+​
+ 
+: Checks fidelity limits: validates passivity, causality (Kramers-Kronig), sub-wavelength validity (
+a
+/
+λ
+≪
+1
+a/λ≪1
+), and Redheffer dissipativity under interval arithmetic.
+Φ
+active
+Φ 
+active
+​
+ 
+: Uses Finite-Difference (FD) or Singular Value Decomposition (SVD) to ensure every declared layer and process step actually contributes causally to the observable. Redundant no-op layers are flagged.
+Φ
+epistemic
+Φ 
+epistemic
+​
+ 
+: Ensures a certified proof, counterexample, or interval boundary exists.
+Φ
+novel
+Φ 
+novel
+​
+ 
+: Checks for non-duplication of existing baselines.
+Φ
+nontrivial
+Φ 
+nontrivial
+​
+ 
+: Proves the model fundamentally depends on architected properties beyond a trivial bulk material block.
+4-Level Compositional Consistency Gate:
+Level 1: Port/Unit/Constant matching (
+Q
+7
+Q 
+7
+ 
+ algebraic alignment).
+Level 2: Reachable affine/interval bounds and MILP validation.
+Level 3: Cross-module conservation laws and compatibility checks (e.g., thermal bounds).
+Level 4: Safe fidelity refinement over the Pareto frontier.
+Refutation Certificate Union:
+Failing any gate produces a typed, frozen Pydantic certificate designed to plug into the Bidirectional Search & Gap-Transduction engine:
+ThermalBudgetConflictIIS: Extracted from SCIP; highlights the exact sequential thermal overload.
+ChemicalIncompatibilityWitness: Locates the specific etchant-material matrix clash.
+FeatureEnvelopeViolation: Triggered when dimensions violate established subtractive/additive limits (e.g., 2PP shrinkages [cite: 8]).
+PhysicalBoundViolation: Mathematical proof of Milton-Cherkaev, Hashin-Shtrikman, or passivity violation [cite: 30, 31].
+RegimeValidityWitness: Generated when 
+a
+/
+λ
+>
+τ
+qs
+a/λ>τ 
+qs
+​
+ 
+, proving spatial dispersion breakdown [cite: 20, 21].
+ToleranceCollapseWitness: Demonstrates performance failure under the 
+±
+Δ
+±Δ
+ variation box.
+MultiRootEnclosureWitness: Flags unresolvable numerical bifurcations in fixed-point evaluations.
+4.5 Sealed Offline Reference Data Packs & Repository Layout
+Metafax-Arch relies entirely on version-pinned, BLAKE3-verified offline data packs (data_packs/) to eliminate live external API dependencies.
+optical_dispersion.db: Curated 
+n
+(
+λ
+)
+,
+k
+(
+λ
+)
+n(λ),k(λ)
+ tables (RefractiveIndex.INFO) for standard dielectrics and plasmonic metals.
+acoustic_properties.db: JCA baseline parameters (
+σ
+,
+ϕ
+,
+α
+∞
+σ,ϕ,α 
+∞
+​
+ 
+) for standard porous media and equivalent fluids [cite: 27].
+fab_cleanroom_limits.db: Universal process-envelope constraints, such as standard CMOS-MEMS limits, PolyMUMPs constraints, thermal ceilings, and wet/dry etch selectivity matrices [cite: 39, 40, 41, 42].
+All values pulled from these packs bypass mathematical derivation but are aggressively quarantined in the assumptions_ledger, requiring the explicit human command Approve Assumptions & Run.
+6-Layer Repository Layout & Transfer Matrix:
+Layer	Directory / Module	Core Function	Status (Transfer Matrix)
+0	schemas/, storage/	Pydantic IR, BLAKE3 state management.	Reuse verbatim (from artifax/biofax).
+1	sandbox/	Subprocess isolation (Z3, SCIP, python-flint).	Reuse verbatim.
+2	hypo_verify/, composition/	3-pass compilation, exact 
+Q
+7
+Q 
+7
+ 
+ algebra.	Reuse verbatim.
+2	sim/rust_runtime/	Core physics archetypes and DAG evaluation.	Build New (Metamaterial & DAG logic).
+3	governance/	4-Level consistency gate, Infeasibility prover.	Reuse verbatim.
+4	control/	Stage A/B AI decoding, preflight scopes.	Adapt (Update scope boundaries).
+5	web/, docs_writer/	UI, SYNTHESIS_DOSSIER.md vs PROCESS_SPEC.md.	Adapt (Add Fabrication DAG views).
+Strict tests/test_domain_isolation.py rules enforce that Level 5 components cannot directly import Level 1 sandbox workers, maintaining the architectural security wall.
+5. Trusted Computing Base (TCB), Offline Validation Suite & Pre-Test Benchmark Plan
+5.1 Metafax-Arch TCB Audit
+To operate as a deterministic formal verifier, Metafax-Arch must explicitly declare its formal and empirical Trusted Computing Base (TCB). The system cannot certify beyond the integrity of these assumptions. Reliability-guarded Duhem-Quine routing ensures that failures in these areas produce INCONCLUSIVE_UNVERIFIED (exit code 1), never a false feasibility or false physical refutation.
+TCB Assumption	False Result Vulnerability	Fail-Closed Mitigation Strategy
+1. Database Material Integrity	Tabulated empirical bounds (e.g., 
+n
+(
+λ
+)
+n(λ)
+, yield strength) may be overly optimistic at the nanoscale, falsely certifying performance.	Quarantine inside the assumptions_ledger. Generates an inconclusive state absent manual human approval.
+2. Homogenization Validity Guards	Extreme structural gradients may induce spatial dispersion before the strict 
+a
+/
+λ
+a/λ
+ limit, rendering effective circuits invalid [cite: 20, 22].	Hard-code conservative analytical bounds (
+τ
+qs
+τ 
+qs
+​
+ 
+). Triggering a RegimeValidityWitness if operating near the threshold limit.
+3. Complex Interval Widening	Despite affine tracking, extreme resonant reflections across >50 layers may still overestimate bounds, falsely refuting a valid robust design (ToleranceCollapseWitness) [cite: 55].	Hybrid Taylor + branch-and-bound fallback. If bound width 
+→
+∞
+→∞
+, system defaults to exit code 1 (inconclusive), not 2 (infeasibility).
+4. Interfacial Thin-Film Roughness	Ideal transfer matrices ignore interface scattering, artificially inflating Q-factors in optical filters.	Mandatory integration of Debye-Waller roughness damping factors within the Redheffer S-matrix cascade.
+5. Arrhenius Activation Energies	Tabulated thermal activation constants 
+E
+a
+E 
+a
+​
+ 
+ are empirical fits; peak cumulative dose could be underestimated [cite: 37].	Apply worst-case upper bound scalar to 
+E
+a
+E 
+a
+​
+ 
+ inside the SCIP MILP thermal tracking constraints.
+6. Deterministic Hardware Parity	Floating-point divergence across different CPUs causes interval state corruption.	The pure 
+Q
+7
+Q 
+7
+ 
+ rational algebra and the mandatory 32-point Rust/Python parity gate ensure exact arithmetic closure.
+5.2 12-Case Deterministic Offline Validation Suite
+To validate the Metafax-Arch framework without reliance on LLM reasoning logic, 12 hardcoded, mathematically checkable offline test cases must be implemented.
+6 Negative Edge-Case Checks (Designed to rigorously trigger Refutation Certificates):
+N1 (Thermal-Budget Inversion): A requested process DAG schedules a 1050°C polysilicon stress-relief epitaxy [cite: 38, 39] after the deposition of an SU-8 polymer resist layer. Evaluates to exact ThermalBudgetConflictIIS from the SCIP solver.
+N2 (Non-Passive / Causality-Violating Fit): A parameterized Drude-Lorentz dispersion model evaluates with 
+Im
+⁡
+(
+ϵ
+)
+<
+0
+Im(ϵ)<0
+ in a passive dielectric stack, or 
+∣
+R
+∣
+2
++
+∣
+T
+∣
+2
+>
+1
+∣R∣ 
+2
+ +∣T∣ 
+2
+ >1
+. Evaluates to PhysicalBoundViolation.
+N3 (Sub-Wavelength Regime Breach): An acoustic Helmholtz array is parameterized such that wavelength 
+λ
+<
+2
+a
+λ<2a
+ (onset of spatial dispersion) [cite: 21]. Evaluates to RegimeValidityWitness.
+N4 (Etch-Selectivity Clash): A wet hydrofluoric (HF) selective etch is initiated on a top layer while a structurally critical SiO2 substrate remains unmasked. Evaluates to ChemicalIncompatibilityWitness.
+N5 (Brittle Resonance Collapse): A 30-layer dielectric quarter-wave mirror passes nominal evaluation but entirely loses its bandgap under a specified 
+±
+2
+%
+±2%
+ thickness manufacturing tolerance box. Evaluates to ToleranceCollapseWitness.
+N6 (Redundant No-Op Layer): An inverse-designed metamaterial sequence includes a deposition layer mathematically identical in index to the adjacent layer, yielding zero gradient mechanism. Guarded by 
+Q
+7
+Q 
+7
+ 
+ scale guards. Evaluates to 
+Φ
+active
+Φ 
+active
+​
+ 
+ failure.
+6 Positive Benchmark Controls (Designed to rigorously achieve Exit Code 0 Certification):
+P1 (Optical Multilayer Margin): A 5-layer broadband antireflection dielectric stack with a verified deposition DAG, preserving 
+>
+95
+%
+>95%
+ transmission under an affine-bounded manufacturing tolerance margin [cite: 55, 56].
+P2 (Sub-Wavelength Acoustic Absorber): An architected labyrinthine stack modeled via JCA transfer-matrix parameters, certifying low-frequency broadband absorption matching known benchmarks [cite: 27, 28].
+P3 (Mechanical Lattice Stability): An auxetic octet-truss lattice satisfying Gibson-Ashby scaling bounds, certifying a buckling margin 
+>
+1.5
+>1.5
+, paired with a verified 2PP additive process envelope that respects lateral shrinkage limits [cite: 8].
+P4 (Anisotropic Thermal Cloak): A layered thermal metamaterial satisfying strict effective thermal conductivity tensors with full CTE and sequential temperature compatibility tracking.
+P5 (Cross-Domain Pareto Frontier): An NSGA-II optimization outputting a machine-verified Pareto frontier comparing optical bandpass performance directly against required fabrication step count and worst-case interval tolerance, passing 32-point Rust/Python parity.
+P6 (Definitive Infeasibility Proof): A certified DEFINITIVE_INFEASIBILITY_CERTIFIED (exit code 2) proof where a requested mechanical performance parameter mathematically violates the structural limits established by the Milton-Cherkaev bounds [cite: 30, 31], extracting an exact Z3 MUS (Minimal Unsatisfiable Core).
+5.3 Minimal /tmp Pre-Test Slice Specification
+Before executing full repository integration, the coding agent must prototype the smallest viable vertical slice in /tmp on top of the cloned artifax/biofax baseline.
+This slice must encompass exactly one physics archetype (TRANSFER_MATRIX_LAYER_STACK implementing the Redheffer Star Product for a 3-layer optical stack), bound it with the MaterialProcessState, and track its evolution through a minimal 3-step PROCESS_COMPATIBILITY_DAG (Spin-Coat 
+→
+→
+ Lithography Expose 
+→
+→
+ Isotropic Etch). The slice must successfully demonstrate that standard interval arithmetic falsely blows up the tolerance bounds across the 3 layers, whereas the implemented affine arithmetic tracks the correlated errors correctly and maintains a tight, verified physical bound. Compilation and deterministic parity execution of this slice definitively proves the architectural viability of Metafax-Arch.

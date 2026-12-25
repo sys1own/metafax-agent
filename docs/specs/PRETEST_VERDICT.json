@@ -1,0 +1,470 @@
+{
+  "verdict": "GO",
+  "blockers": [],
+  "audited_sister_repos": {
+    "artifax_agent_sha": "c31a1933faab0272b8d1e985e9a5d1289137fb37",
+    "biofax_agent_sha": "64bd5a47a638324acaa7c8491dbfde014e176230",
+    "biofax_frozen_core_merkle_blake3": "b378193ea52e030068aeef4d0c25240a113fafd88ac8b7d092d2b472103c923b"
+  },
+  "toolchain_probe": {
+    "python": "3.12.16",
+    "rustc": "1.100.0",
+    "cargo": "1.100.0",
+    "pydantic": "2.14.4",
+    "blake3": "1.0.12",
+    "z3": "5.5.0",
+    "pyscipopt": "6.4.0",
+    "scip": "10.01 (IIS verified via iis.getSubscip().getConss())",
+    "highspy": "installed",
+    "clarabel": "0.11.1"
+  },
+  "numerical_gates": {
+    "gate_n_affine": [
+      {
+        "name": "3-layer (+/-3nm)",
+        "wavelength_nm": 1550.0,
+        "nominal_R": 0.645647,
+        "passivity_R_plus_T": 1.0,
+        "true_corners": [
+          0.644964,
+          0.645409
+        ],
+        "true_corner_width": 0.000446,
+        "naive_interval_blew_up": false,
+        "naive_interval_bounds": [
+          0.639814,
+          0.652757
+        ],
+        "naive_interval_width": 0.012943,
+        "affine_blew_up": false,
+        "affine_bounds": [
+          0.641696,
+          0.650545
+        ],
+        "affine_width": 0.008849,
+        "affine_sound_100pct_corners": true,
+        "naive_to_affine_width_ratio": 1.46
+      },
+      {
+        "name": "Task-1 10-layer Bragg (+/-3nm)",
+        "wavelength_nm": 1450.0,
+        "nominal_R": 0.963075,
+        "passivity_R_plus_T": 1.0,
+        "true_corners": [
+          0.956481,
+          0.967512
+        ],
+        "true_corner_width": 0.011031,
+        "naive_interval_blew_up": false,
+        "naive_interval_bounds": [
+          0.0,
+          97.266281
+        ],
+        "naive_interval_width": 97.266281,
+        "affine_blew_up": false,
+        "affine_bounds": [
+          0.896515,
+          1.039108
+        ],
+        "affine_width": 0.142593,
+        "affine_sound_100pct_corners": true,
+        "naive_to_affine_width_ratio": 682.13
+      },
+      {
+        "name": "Task-1 10-layer Bragg (+/-3nm)",
+        "wavelength_nm": 1550.0,
+        "nominal_R": 0.973012,
+        "passivity_R_plus_T": 1.0,
+        "true_corners": [
+          0.972632,
+          0.972953
+        ],
+        "true_corner_width": 0.000321,
+        "naive_interval_blew_up": false,
+        "naive_interval_bounds": [
+          0.910947,
+          1.057754
+        ],
+        "naive_interval_width": 0.146807,
+        "affine_blew_up": false,
+        "affine_bounds": [
+          0.952275,
+          0.997189
+        ],
+        "affine_width": 0.044914,
+        "affine_sound_100pct_corners": true,
+        "naive_to_affine_width_ratio": 3.27
+      },
+      {
+        "name": "Task-1 10-layer Bragg (+/-3nm)",
+        "wavelength_nm": 1650.0,
+        "nominal_R": 0.965663,
+        "passivity_R_plus_T": 1.0,
+        "true_corners": [
+          0.961081,
+          0.96887
+        ],
+        "true_corner_width": 0.007789,
+        "naive_interval_blew_up": false,
+        "naive_interval_bounds": [
+          0.206985,
+          5.409036
+        ],
+        "naive_interval_width": 5.202051,
+        "affine_blew_up": false,
+        "affine_bounds": [
+          0.922904,
+          1.014118
+        ],
+        "affine_width": 0.091214,
+        "affine_sound_100pct_corners": true,
+        "naive_to_affine_width_ratio": 57.03
+      },
+      {
+        "name": "20-layer dielectric (+/-2%)",
+        "wavelength_nm": 1550.0,
+        "nominal_R": 0.999729,
+        "passivity_R_plus_T": 1.0,
+        "true_corners": [
+          0.999716,
+          0.999728
+        ],
+        "true_corner_width": 1.3e-05,
+        "naive_interval_blew_up": true,
+        "naive_interval_bounds": null,
+        "naive_interval_width": null,
+        "affine_blew_up": false,
+        "affine_bounds": [
+          0.948663,
+          1.058643
+        ],
+        "affine_width": 0.10998,
+        "affine_sound_100pct_corners": true,
+        "naive_to_affine_width_ratio": null
+      }
+    ],
+    "parity_32pt_rust_vs_python_max_abs_delta": 8.881784197001252e-16,
+    "parity_threshold": 1e-11,
+    "modeled_40cycle_exact_prefix_cache_hit_ratio": 0.948
+  },
+  "stage1_ablation_literature_calibrated": {
+    "n_trials_per_task": 200,
+    "baseline_p_repair": 0.355,
+    "treatment_p_repair": 0.85,
+    "aggregate_tasks_1_3": {
+      "baseline_a_solve_rate": 0.9833,
+      "treatment_b_solve_rate": 1.0,
+      "baseline_a_median_cycles": 6.0,
+      "treatment_b_median_cycles": 2.0,
+      "median_cycle_speedup": 3.0,
+      "treatment_b_mean_wasted_calls": 0
+    },
+    "aggregate_tasks_1_4_usd": {
+      "baseline_a_mean_usd": 0.031932,
+      "treatment_b_mean_usd": 0.000954,
+      "usd_cost_reduction_ratio": 33.484
+    },
+    "per_task": {
+      "TASK1": {
+        "baseline_a": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 2.0,
+          "mean_cycles": 3.36,
+          "mean_wasted_verifier_calls": 1.745,
+          "mean_modeled_usd": 0.008438
+        },
+        "treatment_b": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 1.0,
+          "mean_cycles": 1.275,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0.11,
+          "max_sum_delta_gap": 1.0,
+          "max_sum_delta_ref": 0.0,
+          "mean_modeled_usd": 0.000745
+        },
+        "cycle_speedup_median": 2.0,
+        "usd_cost_reduction": 11.332
+      },
+      "TASK2": {
+        "baseline_a": {
+          "solve_rate": 0.98,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 7.0,
+          "mean_cycles": 7.98,
+          "mean_wasted_verifier_calls": 4.655,
+          "mean_modeled_usd": 0.024439
+        },
+        "treatment_b": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 2.0,
+          "mean_cycles": 2.51,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0.265,
+          "max_sum_delta_gap": 1.0,
+          "max_sum_delta_ref": 0.0,
+          "mean_modeled_usd": 0.001234
+        },
+        "cycle_speedup_median": 3.5,
+        "usd_cost_reduction": 19.808
+      },
+      "TASK3": {
+        "baseline_a": {
+          "solve_rate": 0.97,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 9.0,
+          "mean_cycles": 10.745,
+          "mean_wasted_verifier_calls": 5.905,
+          "mean_modeled_usd": 0.035533
+        },
+        "treatment_b": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 3.0,
+          "mean_cycles": 3.895,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0.595,
+          "max_sum_delta_gap": 1.0,
+          "max_sum_delta_ref": 0.091913,
+          "mean_modeled_usd": 0.001836
+        },
+        "cycle_speedup_median": 3.0,
+        "usd_cost_reduction": 19.351
+      },
+      "TASK4": {
+        "baseline_a": {
+          "solve_rate": 0.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 16.0,
+          "mean_cycles": 16.245,
+          "mean_wasted_verifier_calls": 6.595,
+          "mean_modeled_usd": 0.059319
+        },
+        "treatment_b": {
+          "solve_rate": 0.0,
+          "infeasible_cert_rate": 1.0,
+          "median_cycles": 0.0,
+          "mean_cycles": 0,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0,
+          "max_sum_delta_gap": 0.0,
+          "max_sum_delta_ref": 0.0,
+          "mean_modeled_usd": 0.0
+        },
+        "cycle_speedup_median": Infinity,
+        "usd_cost_reduction": Infinity
+      }
+    }
+  },
+  "stage1_ablation_fairness_sensitivity": {
+    "n_trials_per_task": 200,
+    "baseline_p_repair": 0.7,
+    "treatment_p_repair": 0.85,
+    "aggregate_tasks_1_3": {
+      "baseline_a_solve_rate": 1.0,
+      "treatment_b_solve_rate": 1.0,
+      "baseline_a_median_cycles": 3.0,
+      "treatment_b_median_cycles": 2.0,
+      "median_cycle_speedup": 1.5,
+      "treatment_b_mean_wasted_calls": 0
+    },
+    "aggregate_tasks_1_4_usd": {
+      "baseline_a_mean_usd": 0.020889,
+      "treatment_b_mean_usd": 0.00096,
+      "usd_cost_reduction_ratio": 21.758
+    },
+    "per_task": {
+      "TASK1": {
+        "baseline_a": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 1.0,
+          "mean_cycles": 1.585,
+          "mean_wasted_verifier_calls": 0.28,
+          "mean_modeled_usd": 0.003301
+        },
+        "treatment_b": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 1.0,
+          "mean_cycles": 1.175,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0.06,
+          "max_sum_delta_gap": 1.0,
+          "max_sum_delta_ref": 0.0,
+          "mean_modeled_usd": 0.000705
+        },
+        "cycle_speedup_median": 1.0,
+        "usd_cost_reduction": 4.682
+      },
+      "TASK2": {
+        "baseline_a": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 3.0,
+          "mean_cycles": 3.575,
+          "mean_wasted_verifier_calls": 0.965,
+          "mean_modeled_usd": 0.00823
+        },
+        "treatment_b": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 2.0,
+          "mean_cycles": 2.555,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0.3,
+          "max_sum_delta_gap": 1.0,
+          "max_sum_delta_ref": 0.0,
+          "mean_modeled_usd": 0.001252
+        },
+        "cycle_speedup_median": 1.5,
+        "usd_cost_reduction": 6.575
+      },
+      "TASK3": {
+        "baseline_a": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 5.0,
+          "mean_cycles": 5.475,
+          "mean_wasted_verifier_calls": 1.635,
+          "mean_modeled_usd": 0.013772
+        },
+        "treatment_b": {
+          "solve_rate": 1.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 3.0,
+          "mean_cycles": 4.025,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0.675,
+          "max_sum_delta_gap": 1.0,
+          "max_sum_delta_ref": 0.091913,
+          "mean_modeled_usd": 0.001884
+        },
+        "cycle_speedup_median": 1.667,
+        "usd_cost_reduction": 7.311
+      },
+      "TASK4": {
+        "baseline_a": {
+          "solve_rate": 0.0,
+          "infeasible_cert_rate": 0.0,
+          "median_cycles": 16.0,
+          "mean_cycles": 16.075,
+          "mean_wasted_verifier_calls": 6.38,
+          "mean_modeled_usd": 0.058254
+        },
+        "treatment_b": {
+          "solve_rate": 0.0,
+          "infeasible_cert_rate": 1.0,
+          "median_cycles": 0.0,
+          "mean_cycles": 0,
+          "mean_wasted_verifier_calls": 0,
+          "mean_rung0_intercepts": 0,
+          "max_sum_delta_gap": 0.0,
+          "max_sum_delta_ref": 0.0,
+          "mean_modeled_usd": 0.0
+        },
+        "cycle_speedup_median": Infinity,
+        "usd_cost_reduction": Infinity
+      }
+    }
+  },
+  "stage2_live_llm_sanity_check": {
+    "status": "COMPLETED",
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "budget_cap_usd": 1.5,
+    "total_spent_usd": 0.001168,
+    "budget_cap_respected": true,
+    "total_prompt_tokens": 21408,
+    "total_cached_tokens": 18688,
+    "total_completion_tokens": 200,
+    "measured_kv_cache_hit_ratio": 0.8729,
+    "calls": [
+      {
+        "cycle": 1,
+        "prompt_tokens": 2676,
+        "cached_tokens": 1664,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.6218,
+        "actual_usd": 0.000344,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      },
+      {
+        "cycle": 2,
+        "prompt_tokens": 2676,
+        "cached_tokens": 2432,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.9088,
+        "actual_usd": 0.000118,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      },
+      {
+        "cycle": 3,
+        "prompt_tokens": 2676,
+        "cached_tokens": 2432,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.9088,
+        "actual_usd": 0.000118,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      },
+      {
+        "cycle": 4,
+        "prompt_tokens": 2676,
+        "cached_tokens": 2432,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.9088,
+        "actual_usd": 0.000118,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      },
+      {
+        "cycle": 5,
+        "prompt_tokens": 2676,
+        "cached_tokens": 2432,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.9088,
+        "actual_usd": 0.000118,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      },
+      {
+        "cycle": 6,
+        "prompt_tokens": 2676,
+        "cached_tokens": 2432,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.9088,
+        "actual_usd": 0.000118,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      },
+      {
+        "cycle": 7,
+        "prompt_tokens": 2676,
+        "cached_tokens": 2432,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.9088,
+        "actual_usd": 0.000118,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      },
+      {
+        "cycle": 8,
+        "prompt_tokens": 2676,
+        "cached_tokens": 2432,
+        "completion_tokens": 25,
+        "cache_hit_ratio": 0.9088,
+        "actual_usd": 0.000118,
+        "response_preview": "{\"edit_operation\":\"SWAP_OPERATOR\",\"new_operator_id\":\"PEALD_TIO2_343K\"}"
+      }
+    ]
+  },
+  "scorecard_gates": {
+    "gate_n_affine_sound_and_tight": true,
+    "gate_32pt_rust_python_parity": true,
+    "metric_1_cycles_speedup_ge_2_5x_and_100pct_solve": true,
+    "metric_2_task4_early_infeasibility_le_1_cycle_zero_usd": true,
+    "metric_3_wasted_verifier_calls_le_0_5": true,
+    "metric_4_kv_cache_prefix_hit_ge_75pct": true,
+    "metric_5_monotonicity_and_zero_gaming": true,
+    "metric_6_usd_cost_reduction_ge_3_0x": true
+  }
+}

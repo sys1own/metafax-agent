@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metafax-agent"
+version = "0.1.0"
+description = "Metafax-Agent: deterministic formal-verification and design-simulation workspace for architected metamaterials and fabrication process sequences"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+    "pydantic>=2.7",
+    "blake3>=1.0",
+    "z3-solver>=4.12",
+    "click>=8.1",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+exact-milp = ["pyscipopt>=6.0"]
+arb = ["python-flint>=0.6"]
+dev = ["pytest>=8.0", "ruff>=0.6", "pyscipopt>=6.0", "python-flint>=0.6"]
+
+[project.scripts]
+metafax = "metafax_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["metafax_agent*"]
+
+[tool.setuptools.package-data]
+metafax_agent = [
+    "pricing.json",
+    "data_packs/bundled/*",
+    "data_packs/DATA_PACKS.lock",
+    "sim/rust_runtime/Cargo.toml",
+    "sim/rust_runtime/Cargo.lock",
+    "sim/rust_runtime/src/*.rs",
+    "sim/rust_runtime/src/bin/*.rs",
+    "hypo_verify/_native/Cargo.toml",
+    "hypo_verify/_native/src/*.rs",
+    "hypo_verify/_native/src/solvers/*.rs",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "live: tests requiring live external network or LLM API calls",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["metafax_agent/hypo_verify"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501", "E741"]

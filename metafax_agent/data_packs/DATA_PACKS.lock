@@ -1,0 +1,31 @@
+{
+  "aggregate_blake3": "55e32fabd7ec3ef648c0ba8e2cd1bfb5683fb7b653205eeb8242fbcef4d8ab3f",
+  "packs": [
+    {
+      "blake3": "0dcb7e1df07273e7ad77e4b2dd52cd1e62fdc2c940b96725c5b37543b1b5e56b",
+      "pack_id": "acoustic_properties",
+      "rel_path": "bundled/acoustic_properties.db"
+    },
+    {
+      "blake3": "c6eda8522f59c177eb6e5cb72a05bf1fee1f1b26fc5c1a5b39bff185a4ee65bd",
+      "pack_id": "fab_cleanroom_limits",
+      "rel_path": "bundled/fab_cleanroom_limits.db"
+    },
+    {
+      "blake3": "662699b0116331ea92df062b62f4df7657ce66d3aa105844afddfea751ff4f76",
+      "pack_id": "mechanical_thermal_materials",
+      "rel_path": "bundled/mechanical_thermal_materials.db"
+    },
+    {
+      "blake3": "446980a346cc630f4ad974a1a5d6561d4f7071cef1c3eadfacf0c2451d326434",
+      "pack_id": "optical_dispersion",
+      "rel_path": "bundled/optical_dispersion.db"
+    },
+    {
+      "blake3": "33ce9efbb49e29019f02feae80c528196fdf568a609fa46f59ceb8feca4c2b45",
+      "pack_id": "process_dags",
+      "rel_path": "bundled/process_dags.sqlite"
+    }
+  ],
+  "schema": "metafax.data_packs_lock.v1"
+}

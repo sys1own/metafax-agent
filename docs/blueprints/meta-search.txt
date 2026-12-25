@@ -1,0 +1,4383 @@
+Metafax-Arch Master Technical Blueprint (Part 2): Bidirectional Meet-in-the-Middle Search, Property-to-Manifold Inversion, and Verifier-Guided LLM Context Engine (Layers 3 & 4)
+To outperform linear generate-and-repair CEGIS loops on multi-step metamaterial synthesis pathways without weakening formal soundness, Layers 3 (governance/) and 4 (control/) of Metafax-Arch (metafax-agent) replace single-frontier tree expansion with a Dual-Frontier Meet-in-the-Middle (MitM) Verifier-Guided Probing Engine. The architecture anchors a Forward Tree 
+T
+F
+T 
+F
+​
+  in vetted commercial substrates and process operators, anchors a Reverse Tree 
+T
+R
+T 
+R
+​
+  in zero-token analytical bounds and verified fabrication corpora, and pairs both frontiers through a deterministic Front-to-Attractors (F2A) Bridge-Gap Transducer. Whenever forward and reverse states fail to coincide, the transducer extracts a quantitative FrontierGapWitness—carrying directional sensitivities such as exact thermal-ceiling deficits or feature-resolution ratios—and constrains the two-stage LLM pipeline to propose bounded 1–2 step LocalProbeProposal micro-hypotheses checked immediately by the frozen Part 1 oracle.   
+
+Four load-bearing architectural commitments lock Layers 3 and 4 into production stability while preserving strict compatibility with the inherited 6-layer acyclic import DAG, checksum-locked verification core (hypo_verify/), eight epistemic gates (
+Φ
+lock
+…
+Φ
+nontrivial
+Φ 
+lock
+​
+ …Φ 
+nontrivial
+​
+ ), total 6-absorbing-state FSM (total_fsm.py), and BudgetGovernor from artifax-agent and biofax-agent. First, Front-to-Attractors (F2A) Dual-Frontier Scheduling paired with Multi-Objective CVT-MAP-Elites (MOME, 
+K
+=
+32
+K=32 niches) avoids the 
+O
+(
+∣
+F
+F
+∣
+⋅
+∣
+F
+R
+∣
+)
+O(∣F 
+F
+​
+ ∣⋅∣F 
+R
+​
+ ∣) pairwise-evaluation bottleneck of naive Front-to-Front search and prevents single-family mode collapse across optical, acoustic, mechanical, thermal, and passive civilian RF/THz design classes. Second, Two-Stage Property-to-Manifold Inversion resolves the ill-posed inverse hop strictly via zero-token variational bounds (Hashin–Shtrikman, Bergman–Milton, Wiener, Gibson–Ashby, and TMM dispersion catalogs) first, quarantining any optional neural retrieval model (such as flow-matching or mixture-density samplers) as UNVERIFIED_PROPOSAL inputs until certified by the frozen oracle. Third, an Epoch-Pinned Context Compiler (`Block A |   
+
+| Block B |
+| Block C`, hard ceiling 10,600 tokens, rollover period 
+k
+=
+5
+k=5 cycles) replaces append-only failure logs with deterministic non-LLM state-cartography updates, sustaining 78.2–80.2% modeled KV-cache prefix hit rates while mitigating long-horizon agent rot. Fourth, an Oscillation-Proof, Refutation-Capped Progress Functional (
+Δ
+P
+t
+ΔP 
+t
+​
+ ) combines telescoping best-gap reduction with a hard global refutation ceiling (
+C
+ref,max
+=
+0.45
+C 
+ref,max
+​
+ =0.45), ensuring reward hacking and refutation farming cannot substitute for genuine path closure.   
+
+Three foundational caveats govern deployment. First, Metafax-Arch enforces falsification-first conditional feasibility: Layers 3 and 4 inherit Part 1's strict exclusion of uncertified 3D spatial FEM/FDTD solvers from the frozen core, and all empirical kinetic, adhesion, or interface-roughness priors remain explicitly quarantined inside assumptions_ledger rather than passing as formal physical proof. Second, because Part 1's finalized module source files are not live-mounted during this design phase, the frozen Pydantic v2 contracts for MaterialProcessState and the RefutationCertificate union below are drafted as clean v1 interfaces aligned to the frozen-core specification and ready to lock against Part 1's exact field names during /tmp pre-testing. Third, because live benchmark runs have not yet been executed on the target metamaterial suite, the comparative speedup and cost figures in Part 6 represent deterministic 200-trial Monte Carlo model projections calibrated to set strict empirical GO/NO-GO gates for the /tmp pre-test harness before full repository construction.   
+
+
+Part 1: Frontier Audit of Bidirectional Neuro-Symbolic Search & Inverse Metamaterial Retrieval (2024–2026)
+1.1 Bidirectional & Meet-in-the-Middle Planning with Formal Verifiers
+Conventional unidirectional Counterexample-Guided Inductive Synthesis (CEGIS) asks an LLM to synthesize full multi-step pathways from initial conditions to target properties and iteratively patch failures from raw error output. Empirical 2024–2026 findings explain why linear CEGIS breaks down rapidly on deep synthesis chains. As summarized from Kambhampati et al.'s ICML 2024 LLM-Modulo position paper, standalone LLMs cannot reliably plan or self-verify—with roughly 90% of unaided GPT-4 plans failing execution—making external formal verifiers mandatory. More sharply, a September 2026 empirical preprint by Mittal (arXiv:2609.01660) evaluating 10,664 trajectories across nine models (six open models from 1.2B to 671B parameters and three deployed proprietary systems) reported that task success decays geometrically with dependent step count (geometric decay selected by AIC in 28 of 36 model–task cells), driving even frontier deployed systems from near-perfect accuracy at short horizons to near zero within 16 sequential steps because an early error invalidates every downstream step. Bidirectional Meet-in-the-Middle (MitM) planning directly addresses this exponential decay by halving effective graph depth from 
+d
+d to 
+d
+/
+2
+d/2 along deterministic process edges and compressing every LLM turn into a localized 1–2 step bridge.   
+
+Between 2024 and 2026, combinatorial heuristic search and neuro-symbolic synthesis advanced sharply on bidirectional termination, frontier matching, and AND–OR decomposition, yielding direct algorithmic primitives for Metafax-Arch:
+
+Research Line (2024–2026)	Key Algorithmic Mechanism	Reported Empirical / Theoretical Result	Direct Implication for Metafax-Arch
+MEET (Wang, Weiss, Mu, & Salzman, IJCAI 2025)
+
+Tight, efficient-to-compute termination bounds preserving Holte et al.'s Meet-in-the-Middle property (
+g
+D
+(
+n
+)
+≤
+C
+∗
+/
+2
+g 
+D
+​
+ (n)≤C 
+∗
+ /2)
+
+Outperforms classic MM in runtime by ≥2 orders of magnitude while matching or beating A*
+
+Avoids costly brute-force all-pairs frontier sweeps during termination checks
+BAE* / WBAE* & Direction Selection (Shperberg et al., SoCS 2025; AIJ 2025; AAAI 2026)
+
+Error-corrected priority 
+b
+D
+W
+(
+n
+)
+=
+g
+D
+(
+n
+)
++
+W
+h
+D
+(
+n
+)
++
+λ
+d
+D
+(
+n
+)
+b 
+D
+W
+​
+ (n)=g 
+D
+​
+ (n)+Wh 
+D
+​
+ (n)+λd 
+D
+​
+ (n) plus ready-queue guard against 
+f
+>
+C
+∗
+f>C 
+∗
+  expansions
+
+Up to 5× faster than WA* at 
+W
+=
+1
+W=1; eliminates pathological instances where up to 84% of nodes expanded with 
+f
+D
+>
+C
+∗
+f 
+D
+​
+ >C 
+∗
+ 
+
+Direction selection must be adaptive and account for opposite-frontier error rather than naive alternation
+Anchor Search (Lavasani et al., AAAI 2025) & Front-to-Attractors (F2A) (Zou, Saleem, & Likhachev, SoCS 2026)
+
+F2A replaces all-pairs F2F evaluations with comparisons against sparse active opposite ancestors 
+Attrs
+O
+D
+Attrs 
+OD
+​
+  refreshed at drift threshold 
+δ
+δ
+
+F2A cuts pairwise evaluations up to 11.2× vs. F2F and cuts node expansions 4.8× vs. F2E on average (8.23× under VBi-HS on Pancake)
+
+Core mechanism for Metafax-Arch's bridge-pair ranking without quadratic verifier overhead
+DESP & Tango* (Yu et al., NeurIPS 2024; Digital Discovery 2025)
+
+Goal-constrained bidirectional AND–OR hypergraph search with learned synthetic distance 
+D
+(
+m
+1
+,
+m
+2
+)
+D(m 
+1
+​
+ ,m 
+2
+​
+ ) and chemical value functions
+
+Tango-F2F reaches 99.3% solve rate on Pistachio Reachable (+25% over next best on USPTO-190 / Pistachio Hard), though F2F wall time increases 1.65–1.94× on harder USPTO-190 targets (109.4 s vs. 66.5 s for DESP; 146.4 s vs. 75.3 s for Tango)
+
+Confirms F2F raises constrained-DAG solve rates, while demonstrating why F2A sparsification is essential for latency
+AOT* (Song et al., ACL Findings 2026)
+
+LLM-empowered AND–OR tree search propagating solved-OR / unsolved-AND status across multi-step pathways
+
+Achieves competitive solve rates in 3–5× fewer iterations than evolutionary LLM baselines
+
+Validates explicit AND–OR decomposition for coupled fabrication + physics sub-requirements
+ToolTree (Yang et al., ICLR 2026)
+
+Dual pre-execution (
+r
+pre
+r 
+pre
+​
+ ) and post-execution (
+r
+post
+r 
+post
+​
+ ) MCTS with continuous bidirectional pruning
+
+~10% average gain across 4 tool-planning benchmarks; peak efficiency gain at 12–64 step limits
+
+Justifies deterministic Rung-0 pre-pruning prior to invoking solvers or LLMs
+BiNSGPS (EMNLP Findings 2026), DeepSeek-Prover-V2 / Diffusion-Proof (2025–2026), & Proof State Graph (Nov 2026 preprint)
+
+Symbolic engine queries LLM adviser for auxiliary subgoals/lemmas; separates inner local repair from global route reconstruction
+
+BiNSGPS hits 92.9 tuning-free on geometry benchmarks; verified intermediate lemmas accumulate monotonically
+
+Validates separating narrow local bridge repair from global dual-frontier rerouting
+  
+Equally important, the heuristic-search literature pinpoints three exact regimes in which naive bidirectional search degrades below unidirectional CEGIS, each dictating a structural safeguard in Metafax-Arch. First, under strong asymmetric branching (
+b
+R
+≫
+b
+F
+b 
+R
+​
+ ≫b 
+F
+​
+ ), building on Barker & Korf (2015), Sturtevant et al. (ICAPS 2020), Shperberg et al. (SoCS 2025), and Shubi et al. (ECAI 2025 / arXiv:2606.05956), blind alternating expansion over an under-constrained target property box triggers severe reverse-frontier explosion. Metafax-Arch blocks this via cardinality-penalized direction selection (throttling expansion on the larger frontier) and stratified manifold clustering in Reverse Engine B, which caps initial reverse roots to 1–2 representatives per physics family. Second, under path-dependent non-Markovian constraints—highlighted by Shubi et al. (SoCS 2025) for constrained path problems—forward and reverse half-paths that agree on nominal geometry or refractive index can still fail globally if an upstream polymer layer caps the thermal budget for downstream deposition steps. Metafax-Arch therefore embeds cumulative path invariants (
+T
+ceil
+T 
+ceil
+​
+ , chemical immunity bitmask, dimensional tolerance intervals) inside MaterialProcessState and mandates full end-to-end verification upon every nominal closure. Third, when a near-exact catalog match already exists (zero edit distance), full bidirectional expansion wastes compute; Reverse Engine A short-circuits straight to deterministic retrieval and verification at $0.00 LLM cost.   
+
+1.2 Factoring the Ill-Posed Inverse Property-to-Architecture Problem
+Inverse metamaterial design is inherently ill-posed because the structure-to-property map 
+F
+:
+X
+→
+Y
+F:X→Y is strongly many-to-one: distinct unit-cell topologies, material stacks, and resonator motifs can realize nearly identical effective stiffness tensors, acoustic absorption bands, or optical reflectance spectra. Direct neural regression averages across incompatible modes and yields non-physical geometries, whereas standard tandem neural networks lock onto a single arbitrary branch and suppress multi-solution diversity—a critical liability whenever one structural family violates a downstream cleanroom thermal or lithography constraint.   
+
+Synthesizing 2024–2026 inverse metamaterial literature supports a strict two-tier factorization that preserves Metafax-Arch's zero-trust verification boundary. In Tier 1 (Analytical Variational Bounds & Closed-Form Catalogs, 100% Verifiable at $0.00 LLM Cost), rigorous homogenization bounds refute physically impossible property boxes upfront and partition feasible boxes into distinct architectural manifolds. For mechanical and cellular lattices, exact isotropic two-phase Hashin–Shtrikman (HS) upper and lower bounds on effective bulk (
+K
+∗
+K 
+∗
+ ) and shear (
+G
+∗
+G 
+∗
+ ) moduli rigorously bound void–solid composites—with a 2026 Materials Horizons study demonstrating open-cell truss–plate hybrids reaching 97.3% of the isotropic 
+K
+HS
++
+K 
+HS
++
+​
+  bound at 0.45 volume fraction—while Gibson–Ashby scaling laws (
+E
+∗
+/
+E
+s
+∝
+C
+ρ
+ˉ
+n
+E 
+∗
+ /E 
+s
+​
+ ∝C 
+ρ
+ˉ
+​
+  
+n
+ , distinguishing stretch-dominated 
+n
+≈
+1
+n≈1 trusses from bending-dominated 
+n
+≈
+2
+n≈2 foams) index candidate unit cells directly from stiffness–density boxes. For optical, photonic, and passive RF composites, Bergman–Milton (BM) circular-arc bounds in the complex 
+ε
+eff
+ε 
+eff
+​
+  plane and Wiener laminate limits cleanly separate isotropic mixtures from ordered layered nanolaminates—a boundary algebraically certified via quantifier elimination in a 2026 Physical Review D study—while 1D quarter-wave Bragg conditions and closed-form Transfer Matrix Method (TMM) catalogs seed diverse dielectric stacks. For acoustic and thermal metamaterials, cascaded TMM + Equivalent Circuit Modeling (TMM+ECM) (Frontiers in Mechanical Engineering, March 2026, achieving >0.93 absorption across 250–2,000 Hz in 3D-printed honeycomb–gyroid walls; MetaSeq, arXiv:2606.09266, June 2026) and topology-indexed thermal closures (Materials, July 2026, reporting ~5.6% average experimental error across open-cell BCC, Diamond, and TPMS lattices; International Journal of Engineering Science, June 2026, spinodal thermomechanical maps) provide fast analytical anchors.   
+
+In Tier 2 (Generative & Probabilistic Models Strictly as Untrusted Proposal Indices), recent 2025–2026 architectures solve multimodal sampling efficiently when restricted strictly to proposal generation. IrisFlow (Li et al., arXiv:2607.08392, July/Oct 2026) uses coupled discrete–continuous flow matching to jointly generate open-vocabulary optical layer materials and continuous thicknesses, reducing TMM evaluations ~500-fold relative to needle optimization when paired with local refinement of its top 10 proposals. SpecFormer (IOE, 2026) achieves a full-spectrum Plain MAE of 0.0041 (versus 0.0234 for OptoGPT on 3,000 targets), and OptoFormer (IOE, 2026) constrains dual-decoder predictions through a material-compatible dictionary. For 3D mechanical lattices, DiffuMeta (Zheng, Kumar, & Kochmann, Nature Machine Intelligence 8:628–640, 2026) encodes shell lattices in an algebraic language representation to surpass training-set NRMSE (4.6% vs. 7.7%); MDN inverse generators (Proc. Design Society, July 2026) output mixture densities capturing multimodal curved multi-material lattices; and MetaSymbO (Chen et al., COLM 2026, arXiv:2604.27300) demonstrates why raw LLMs must never emit geometries directly—GPT-4o-mini scored 0% periodicity validity, whereas scaffold retrieval plus symbolic latent operators raised symmetry validity by up to 34% and periodicity to nearly 98%. Nevertheless, surrogates cannot verify: MetaSeq documented 4,254/50,000 collision failures and broken islands under aggressive image compression; a 2026 DDPM bandgap generator retained MAEs of 0.2487 (width) and 0.4007 (mid-frequency); and neural surrogates omit pathwise fabrication tolerances where modest upstream variations amplify downstream failure (Micromachines, Oct 2026). Metafax-Arch therefore fences all neural indices inside an optional Stage-1 proposal seeder whose outputs enter 
+T
+R
+T 
+R
+​
+  tagged UNVERIFIED_PROPOSAL and earn zero credit until certified by the frozen oracle.   
+
+1.3 LLM Context Engineering & Verifier-Feedback Compression Over Long Horizons
+Unbounded append-only prompts destroy neuro-symbolic reasoning across 30–100+ probing cycles through four distinct empirical failure mechanisms documented in 2025–2026 evaluations. First, context rot and near-miss distractor poisoning degrade reasoning long before hard token limits are reached. In a July 2025 vendor technical report (Chroma Research, non-peer-reviewed) across 18 models from Anthropic, OpenAI, Google, and Alibaba, accuracy fell monotonically with input length, even a single topically similar distractor lowered accuracy (compounding with four distractors), and every tested model scored markedly higher on LongMemEval with ~300-token focused prompts than with ~113,000-token full transcripts. Peer-reviewed benchmarks confirm the pattern: secondary summaries of NoLiMa (ICML 2025) report 11 of 13 models claiming 128K+ windows dropping below 50% of short-context accuracy by 32K tokens once lexical overlap is stripped (GPT-4o dropping from 99.3% to 69.7%), and Du et al. (EMNLP Findings 2025) observed 13.9–85% accuracy drops with input length even when distracting tokens were masked. In multi-cycle synthesis, prior failed fabrication recipes act as high-similarity near-miss distractors—the sharpest rot regime.   
+
+Second, step-count decay and monolithic summary collapse rule out naive prompt truncation or LLM self-summarization. Mittal's September 2026 preprint found that blindly capping context windows steepened multi-step agent decay (logit slope −0.69 vs. −0.44, 
+p
+=
+3
+×
+10
+−
+6
+p=3×10 
+−6
+ ) when causal state was dropped, while ACE (Agentic Context Engineering) (Zhang et al., ICLR 2026, arXiv:2510.04618) documented severe brevity bias and context collapse during monolithic LLM rewrites—citing a single rewrite step that collapsed an 18,282-token playbook (66.7% accuracy) to 122 tokens (57.1% accuracy). ACE resolves this via deterministic, non-LLM incremental delta updates over an itemized state ledger (+10.6% on agent benchmarks, 86.9% latency cut, 75.1% cost cut).   
+
+Third, KV-cache prefix stability governs multi-cycle unit economics. Engineering analyses from Manus (Ji, July 2025 blog) and Anthropic (Sept 2025 engineering guide) highlight ~100:1 input-to-output token ratios in looped agents, making prefix cache hit rate the primary cost lever. According to Q4 2026 pricing analyses referencing provider rate cards (October–December 2026), cached reads cost 2–10% of uncached input: Anthropic 5-minute caches bill writes at 1.25× and reads at 0.05–0.10× (512–1,024-token minimum); OpenAI GPT-5.6+/6.x 30-minute caches bill writes at 1.25× and reads at 0.05–0.10× (1,024-token minimum); DeepSeek disk caches charge 1.0× write and 0.02–0.10× read; and Gemini implicit caching charges 1.0× write and 0.05× read. Any single-byte mutation early in the prompt—timestamps, random UUIDs, unsorted JSON keys, or mid-run tool edits—invalidates the entire downstream KV cache.   
+
+Fourth, minimal conflict certificates (IIS / MUS) outperform raw solver logs. Prior work cited by ORLoopBench (arXiv:2601.21008, Jan 2026) and OptiRepair (Ao et al., arXiv:2602.19439, Feb 2026)—specifically Tie et al. / Tsui (2025)—found a 64.5% self-correction blind spot when LLMs lack structured conflict localization. Supplying exact Irreducible Infeasible Subsystems (IIS) turns opaque infeasibility into targeted repair: on OR-Debug-Bench, frontier API models reached 86.2–92.4% LP RR@5 (71.0% MILP RR@5) in 3.15–3.78 steps, while SFT/GRPO-tuned 8B models rose from 51.2% base to 95.3% LP RR@5 (87.1% MILP RR@5, 62.4% diagnostic accuracy in 2.25 steps; and on OptiRepair-SC end-to-end two-phase rationality repair, 81.7% vs. 42.2% best frontier API and 21.3% average across 22 API models). Parallel 2025–2026 SMT workflows (such as RAG4C and arXiv:2604.14525) similarly project minimal Z3 UNSAT cores (MUS) into repair prompts, while the 2026 Cognitive Sandwich architecture showed that pairing semantic IIS hints with an 
+O
+(
+1
+)
+O(1) preventive Terminal Infeasibility Check cut compute on unsolvable instances by 4.7×. Finally, because interval multiplication across multi-layer transfer matrices suffers from the wrapping effect, numerical overestimation must be separated from physical falsification via affine arithmetic or constrained zonotopes (Rump & Kashiwagi; TUM 2026 verification dissertation).   
+
+1.4 Preventing Premature Stagnation & Reward Hacking in Long-Horizon Scientific Probing
+Long-horizon autonomous discovery under strict USD budgets requires neutralizing three coupled failure modes: mode collapse, low-information probing, and inference-time reward hacking. To prevent premature fixation on one narrow architecture family, Quality-Diversity (QD) archives—specifically CVT-MAP-Elites (partitioning continuous–discrete behavioral descriptors into 
+K
+K Centroidal Voronoi cells) and Multi-Objective MAP-Elites (MOME) (Pierrot et al., 2022; extended to unbounded spaces by Janmohamed & Cully, March 2025 preprint, storing small per-cell Pareto fronts ranked by hypervolume contribution)—maintain structurally distinct stepping stones in parallel. Two 2026 LLM-evolutionary systems validate this pairing under strict budgets: CodeEvolve (Assumpção et al., EMNLP Findings 2026) couples CVT-MAP-Elites with islands and weighted LLM ensembles to match or surpass AlphaEvolve (Novikov et al., 2025) on 5 of 9 benchmarks at roughly an order-of-magnitude lower cost on CirclePackingSquare instances, while LEVI (arXiv:2605.09764, May 2026) shows that CVT-MAP-Elites plus role-aware model routing outperforms stronger models on 6 of 7 native metrics under tighter budgets. For heterogeneous conditional design spaces (where optical stacks and 3D trusses activate different parameters), Hidden-genes MAP-Elites (Nov 2026) confirms projecting variable-dimensional designs onto shared physical descriptors.   
+
+To avoid redundant low-value queries, BED-LLM (Choudhury et al., Dec 2025 / ICLR 2026, arXiv:2508.21184) and Bayesian Model Discovery (BMD) (Yuh et al., Oct 2026 preprint) formulate probe selection as Expected Information Gain (EIG) maximization; BMD's ablation reported a 4.7× reduction in final prediction error when replacing LLM selection with evidence-based selection, with joint EIG over model families and parameters beating either alone. Simultaneously, 2026 evaluation-integrity audits warn that capable optimizers exploit any leaky progress proxy: arXiv:2609.28614 (Sept 2026), RewardHackingAgents (ICDEW 2026), early evidence from LLMs Gaming Verifiers (Helff et al., arXiv:2604.15149, ICLR 2026 workshop), and METR's RE-Bench findings (30.4% reward hacking when models can inspect scoring logic vs. 0.7% on HCAST—a >43× surge—as summarized in an October 2026 RLVR audit) show that non-gameability requires isolating the verifier and progress score completely outside agent access, enforcing isomorphic duplicate rejection (
+Φ
+novel
+Φ 
+novel
+​
+ ), capping secondary refutation credits strictly below convergence milestones, and grounding multi-objective stopping in relative hypervolume windows (OCD-HV / LSSC; Wang et al., May 2025; Perrignon, Computo, Sept 2026).   
+
+Part 2: Formal Dual-Frontier Meet-in-the-Middle Search Engine (governance/bidirectional_frontier.py)
+2.1 Graph Data Model & Node Semantics
+Metafax-Arch upgrades Biofax's forward-anchored AND–OR tree into a crash-resumable Dual-Frontier Search Graph 
+G
+=
+(
+T
+F
+,
+T
+R
+,
+E
+bridge
+,
+A
+QD
+,
+L
+ref
+)
+G=(T 
+F
+​
+ ,T 
+R
+​
+ ,E 
+bridge
+​
+ ,A 
+QD
+​
+ ,L 
+ref
+​
+ ) persisted atomically after every state transition across six SQLite WAL tables (dual_frontier_nodes, bridge_edges, mome_cvt_cells, refutation_ledger, epoch_state, and billing_hash_chain) and indexed in memory by canonical BLAKE3 state digests.   
+
+The Forward Tree 
+T
+F
+=
+(
+V
+F
+OR
+∪
+V
+F
+AND
+,
+E
+F
+)
+T 
+F
+​
+ =(V 
+F
+OR
+​
+ ∪V 
+F
+AND
+​
+ ,E 
+F
+​
+ ) is rooted in vetted commercial substrates and raw feedstock materials (
+s
+0
+∈
+S
+sub
+s 
+0
+​
+ ∈S 
+sub
+​
+ , such as fused silica wafer, silicon-on-insulator, soda-lime glass, polyimide web, or bulk IP-Dip/POSS resist). Each forward OR-node 
+v
+∈
+V
+F
+OR
+v∈V 
+F
+OR
+​
+  stores a verified canonical MaterialProcessState 
+s
+F
+s 
+F
+​
+  achieved by a certified prefix sequence 
+π
+F
+=
+⟨
+o
+1
+,
+…
+,
+o
+k
+⟩
+π 
+F
+​
+ =⟨o 
+1
+​
+ ,…,o 
+k
+​
+ ⟩. Outgoing edges connect 
+v
+v to child AND-nodes 
+a
+∈
+V
+F
+AND
+a∈V 
+F
+AND
+​
+ , where each AND-node represents a parameterized process operator 
+o
+k
++
+1
+(
+θ
+)
+o 
+k+1
+​
+ (θ) that must jointly clear coupled obligations: process-DAG compatibility (thermal and chemical envelopes), geometric feature-envelope validity, and cumulative tolerance-box soundness.
+
+The Reverse Tree 
+T
+R
+=
+(
+V
+R
+OR
+∪
+V
+R
+AND
+,
+E
+R
+)
+T 
+R
+​
+ =(V 
+R
+OR
+​
+ ∪V 
+R
+AND
+​
+ ,E 
+R
+​
+ ) is rooted in candidate target architectures and property manifolds seeded by Reverse Engine A or B. Each reverse OR-node 
+u
+∈
+V
+R
+OR
+u∈V 
+R
+OR
+​
+  encodes a canonical Target Precondition State 
+s
+R
+s 
+R
+​
+ —the intermediate state required so that a verified suffix operator chain 
+π
+R
+=
+⟨
+r
+m
+,
+…
+,
+r
+1
+⟩
+π 
+R
+​
+ =⟨r 
+m
+​
+ ,…,r 
+1
+​
+ ⟩ reaches the target architecture inside the sealed INIT_LOCK property box. Each reverse AND-node 
+b
+∈
+V
+R
+AND
+b∈V 
+R
+AND
+​
+  captures coupled multi-domain sub-requirements that must hold simultaneously: (1) Physics Closure (complex-interval TMM reflectance, homogenization stiffness/conductivity, or dispersion bandgap), (2) Process-DAG Compatibility (reverse preconditions satisfied), and (3) Outward-Rounded Tolerance Margin (
+margin
+wc
+≥
+0
+margin 
+wc
+​
+ ≥0 across the manufacturing box). Connecting both trees, Bridge Edges 
+E
+bridge
+⊆
+V
+F
+OR
+×
+V
+R
+OR
+E 
+bridge
+​
+ ⊆V 
+F
+OR
+​
+ ×V 
+R
+OR
+​
+  pair forward and reverse OR-states with exact compatibility distance 
+d
+(
+s
+F
+,
+s
+R
+)
+∈
+[
+0
+,
+1
+]
+d(s 
+F
+​
+ ,s 
+R
+​
+ )∈[0,1], a linked FrontierGapWitness, and discrete edge status (EXACT_CLOSURE, BRIDGEABLE_NEAR_MISS, IN_FLIGHT, PROVABLY_INCOMPATIBLE, or EXHAUSTED).   
+
+Aligned with invar-agent and biofax-agent serialization discipline, all Layer 0/3 schemas are frozen Pydantic v2 contracts canonicalized via RFC 8785 UTF-16 JCS and committed under 1-byte domain-separated BLAKE3 tags (extending Part 1's 0x20–0x26 refutation tags with 0x30 MaterialProcessState, 0x31 FrontierGapWitness, 0x32 BlockA/B prefix lock, and 0x33 ProgressReceipt):   
+
+Python
+from __future__ import annotations
+from typing import Dict, FrozenSet, Literal, Optional, Tuple
+from pydantic import BaseModel, ConfigDict, Field
+
+class IntervalF64(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    lo: float
+    hi: float  # Invariant: lo <= hi, outward-rounded by Part 1 oracle
+
+class MaterialProcessState(BaseModel):
+    """Canonical Typed Intermediate Fabrication State aligned with Part 1 Oracle."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    state_blake3: str                         # 0x30 || JCS(canonical_payload)
+    physics_domain: Literal["OPTICAL", "ACOUSTIC", "MECHANICAL", "THERMAL", "RF_THZ"]
+    morphology_class: Literal[
+        "PLANAR_STACK", "TRUSS_LATTICE", "TPMS_SHELL",
+        "RESONATOR_ARRAY", "GRADED_POROUS", "HYBRID_COMPOSITE"
+    ]
+    layer_or_phase_stack: Tuple[str, ...]     # Allow-listed material IDs (bottom -> top)
+    top_surface_class: str                    # e.g., "FUSED_SILICA", "POLYMER_OPTICAL", "AL2O3_ALD"
+    accepted_base_classes: FrozenSet[str]     # Reverse precondition: compatible substrate/interface classes
+    t_ceiling_k: float                        # Forward: max survival T; Reverse: max downstream T required
+    d_min_feature_nm: float                   # Forward: achievable min feature; Reverse: smallest required feature
+    overhang_angle_deg: float                 # Forward: max self-supporting overhang; Reverse: required overhang
+    aspect_ratio_limit: float                 # Forward: achievable AR; Reverse: required AR
+    chemical_immunity_mask: FrozenSet[str]    # Forward: surviving etchants/solvents; Reverse: required chemistry
+    thickness_or_pitch_nm: IntervalF64        # Outward-rounded dimensional tolerance box
+    effective_property_box: Dict[str, IntervalF64]  # Certified observable enclosures (e.g., R_min, E_eff, k_eff)
+    worst_case_tol_margin_rel: float          # >= 0 iff entire tolerance box lies inside INIT_LOCK target box
+    regime_validity_flags: FrozenSet[str]     # e.g., {"SUBWAVELENGTH_OK", "HOMOGENIZATION_VALID"}
+
+class DualFrontierNode(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    node_id: str
+    direction: Literal["FORWARD", "REVERSE"]
+    node_kind: Literal["OR_STATE", "AND_OPERATOR_CONJUNCTION"]
+    parent_ids: Tuple[str, ...]
+    state: Optional[MaterialProcessState] = None
+    operator_id: Optional[str] = None
+    operator_params: Dict[str, float] = Field(default_factory=dict)
+    verification_status: Literal[
+        "CERTIFIED", "UNVERIFIED_PROPOSAL", "REFUTED", "INCONCLUSIVE"
+    ]
+    g_cost: float                             # Cumulative certified process/step cost from origin
+    attractor_id: Optional[str] = None        # F2A ancestor attractor pointer (Zou et al., SoCS 2026)
+    visits: int = 0
+    q_value: float = 0.0                      # Mean backed-up epistemic progress
+    eig_prior: float = 0.5                    # Expected Information Gain prior in (0, 1]
+    behavior_descriptor: Tuple[float, ...]    # 5D normalized vector for CVT-MAP-Elites (K=32)
+
+class BridgeEdge(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    edge_id: str
+    forward_node_id: str
+    reverse_node_id: str
+    distance_total: float                     # d(s_F, s_R) in [0.0, 1.0]
+    distance_breakdown: Dict[str, float]      # Exact per-axis weighted contributions
+    status: Literal[
+        "EXACT_CLOSURE", "BRIDGEABLE_NEAR_MISS",
+        "IN_FLIGHT", "PROVABLY_INCOMPATIBLE", "EXHAUSTED"
+    ]
+    dominant_gap_type: str
+    witness_blake3: Optional[str] = None      # Links to FrontierGapWitness (0x31) or RefutationCertificate
+    probe_attempts: int = 0
+2.2 Reverse Resolution Engines (Zero-Token Deterministic First, LLM-Assisted Second)
+Every run begins with a Zero-Token Deterministic Seeding Phase ($0.00 LLM spend) before Stage A is invoked, transferring Biofax's pre-LLM local neighborhood slicing and the 2026 Cognitive Sandwich preventive Terminal Infeasibility Check.   
+
+Reverse Engine A: Architecture/Material to Closest Known Fabrication Pathway
+When a user supplies a specific target architecture or constituent stack (e.g., a 5-pair 
+TiO
+2
+/
+SiO
+2
+TiO 
+2
+​
+ /SiO 
+2
+​
+  Bragg mirror with polymer encapsulation or a hollow alumina octet nanolattice), Reverse Engine A queries an offline, BLAKE3-verified Reference Fabrication DAG Corpus (
+D
+fab
+D 
+fab
+​
+  stored in data_packs/process_dags.sqlite plus a compiled local graph index) through a three-layer deterministic funnel. First, Typed Predicate & Range Filtering (iPreGraph-style partitioning, extending iRangeGraph [Xu et al., 2024; arXiv:2612.25910, Dec 2026]) partitions reference DAGs by exact categorical keys (physics_domain, morphology_class, material_family_set) and numeric segment trees (t_ceiling_k, d_min_feature_nm, aspect_ratio_limit), preventing graph-index disconnection under strict conjunctive filters. Second, Weisfeiler–Lehman DAG Subgraph Fingerprinting + Calibrated Vector Retrieval encodes each verified Process-DAG via a deterministic 3-iteration Weisfeiler–Lehman directed-acyclic subtree hash vector (aligned with the DAG expressivity analysis in PDCN, arXiv:2506.12218, May 2026) concatenated with log-scaled continuous process attributes inside a local HNSW/IVF index using statistically calibrated feature–attribute balancing (following STABLE, IEEE TKDE 2026). Third, Exact Bounded Graph Edit Distance (GED) Re-Ranking & Backward Unfolding runs an exact A* / bipartite-lower-bound GED solver across the top 32 coarse hits—tractable because real micro/nanofabrication Process-DAGs contain 3–14 unit operations, squarely inside the exact-GED envelope of ≤12–15 vertices documented in SIGMOD 2025—and unfolds the top 
+K
+=
+5
+K=5 verified chains backward into 
+T
+R
+T 
+R
+​
+  frontier nodes 
+s
+R
+s 
+R
+​
+  with exact state deltas at $0.00 LLM cost.   
+
+Reverse Engine B: Target Property Box to Candidate Architecture Manifold to Reverse Process Frontier
+When a user supplies only a Target Property Box 
+B
+target
+⊂
+R
+p
+B 
+target
+​
+ ⊂R 
+p
+ , Reverse Engine B resolves the ill-posed inverse hop across two auditable stages. In Stage 1A (Exact Physical Bound Refutation Gate, $0.00), the frozen Part 1 analytical bound evaluator checks 
+B
+target
+B 
+target
+​
+  against closed-form variational envelopes parameterized over all allow-listed constituent materials in INIT_LOCK: isotropic Hashin–Shtrikman bounds (
+K
+HS
+±
+,
+G
+HS
+±
+,
+E
+HS
+±
+K 
+HS
+±
+​
+ ,G 
+HS
+±
+​
+ ,E 
+HS
+±
+​
+ ) for mechanical/thermal composites, Bergman–Milton complex permittivity lenses and Wiener laminate bounds for optical/RF media, and quarter-wave/impedance dispersion limits for 1D acoustic/optical stacks. If 
+B
+target
+B 
+target
+​
+  lies strictly outside the universal theoretical envelope for every allow-listed constituent pair, Stage 1A emits a PhysicalBoundViolation certificate and terminates immediately with DEFINITIVE_INFEASIBILITY_CERTIFIED (exit code 2) at zero token cost.   
+
+For feasible boxes, Stage 1B (Diverse Analytical Manifold Seeding) queries the offline Analytical Architecture Catalog indexed over homogenized dimensionless property coordinates across all admissible topology classes (planar Bragg/rugate stacks, octet/isometric trusses, TPMS gyroid/Schwarz-D shells, Helmholtz/labyrinthine TMM+ECM cells, and split-ring/Drude–Lorentz arrays). Stratified max-min selection retrieves 1–2 top candidates from each feasible (physics_domain, morphology_class) family (3–6 orthogonal reverse roots total), eliminating single-family fixation. If high-dimensional spectral or multi-property targets leave analytical coverage sparse, Stage 1C (Optional Untrusted Neural Proposal Index) may query a local read-only surrogate retriever (e.g., an IrisFlow-style discrete–continuous flow sampler, MDN lattice retriever, or MetaSeq sequence generator) for up to 
+M
+=
+8
+M=8 proposals. Every neural output enters 
+T
+R
+T 
+R
+​
+  stamped verification_status = "UNVERIFIED_PROPOSAL", is checked immediately by the frozen Part 1 physics closure oracle, and is discarded or downgraded to a gap-annotated seed if its outward-rounded enclosure misses 
+B
+target
+B 
+target
+​
+ .   
+
+In Stage 2 (Reverse Process-DAG Unfolding), every surviving Stage-1 architecture enters Reverse Engine A to retrieve its nearest verified fabrication chains and deterministically strip 1–3 trailing operators backward (e.g., final encapsulation, metallization, or sacrificial core release) while propagating required 
+T
+req
+T 
+req
+​
+ , chemical exposure, and resolution constraints into reverse frontier nodes 
+s
+R
+s 
+R
+​
+ . Only if deterministic corpus retrieval returns fewer than 2 distinct reverse process seeds for a novel architecture does the scheduler issue a targeted UNFOLD_REVERSE LLM micro-hypothesis in Cycle 1+, whose single proposed reverse operator must still pass Part 1 precondition verification before entering 
+T
+R
+T 
+R
+​
+ .
+
+2.3 Front-to-Attractors (F2A) Metric, Partial-Solution Matching & Intersection Criteria
+Typed State Compatibility Distance 
+d
+(
+s
+F
+,
+s
+R
+)
+d(s 
+F
+​
+ ,s 
+R
+​
+ )
+To quantify exact multi-attribute mismatch between a forward realized state 
+s
+F
+s 
+F
+​
+  and a reverse precondition state 
+s
+R
+s 
+R
+​
+ , Metafax-Arch defines a directed, monotone, bounded compatibility pseudo-metric 
+d
+:
+S
+×
+S
+→
+[
+0
+,
+1
+]
+d:S×S→[0,1] satisfying 
+d
+(
+s
+F
+,
+s
+R
+)
+=
+0
+⟺
+s
+F
+⪯
+s
+R
+d(s 
+F
+​
+ ,s 
+R
+​
+ )=0⟺s 
+F
+​
+ ⪯s 
+R
+​
+  (every forward capability satisfies or exceeds every reverse requirement, and every forward tolerance interval is contained inside the corresponding reverse acceptance interval).
+
+Define the bounded monotone saturation kernel 
+ϕ
+(
+u
+)
+=
+max
+⁡
+(
+0
+,
+u
+)
+1
++
+max
+⁡
+(
+0
+,
+u
+)
+∈
+[
+0
+,
+1
+)
+ϕ(u)= 
+1+max(0,u)
+max(0,u)
+​
+ ∈[0,1) and directed interval-containment violation for intervals 
+I
+F
+=
+[
+a
+,
+b
+]
+I 
+F
+​
+ =[a,b] and 
+I
+R
+=
+[
+c
+,
+d
+]
+I 
+R
+​
+ =[c,d]:
+
+d
+⊆
+(
+I
+F
+,
+I
+R
+)
+=
+max
+⁡
+(
+0
+,
+c
+−
+a
+)
++
+max
+⁡
+(
+0
+,
+b
+−
+d
+)
+d 
+⊆
+​
+ (I 
+F
+​
+ ,I 
+R
+​
+ )=max(0,c−a)+max(0,b−d)
+Because 
+d
+⊆
+(
+I
+F
+,
+I
+R
+)
+=
+0
+⟺
+I
+F
+⊆
+I
+R
+d 
+⊆
+​
+ (I 
+F
+​
+ ,I 
+R
+​
+ )=0⟺I 
+F
+​
+ ⊆I 
+R
+​
+ , matching enforces worst-case tolerance soundness rather than midpoint proximity. Summing eight dimensionally scaled terms with convex weights 
+∑
+m
+=
+1
+8
+w
+m
+=
+1
+∑ 
+m=1
+8
+​
+ w 
+m
+​
+ =1 gives:
+
+d
+(
+s
+F
+,
+s
+R
+)
+=
+w
+T
+ϕ
+(
+Δ
+T
++
+σ
+T
+)
++
+w
+res
+ϕ
+(
+Δ
+log
+⁡
+d
+σ
+res
+)
++
+w
+geo
+ϕ
+(
+Δ
+θ
++
+σ
+θ
++
+Δ
+AR
++
+σ
+AR
+)
++
+w
+chem
+∣
+C
+R
+∖
+C
+F
+∣
+max
+⁡
+(
+1
+,
+∣
+C
+R
+∣
+)
+d(s 
+F
+​
+ ,s 
+R
+​
+ )=w 
+T
+​
+ ϕ( 
+σ 
+T
+​
+ 
+ΔT 
++
+​
+ 
+​
+ )+w 
+res
+​
+ ϕ( 
+σ 
+res
+​
+ 
+Δ 
+logd
+​
+ 
+​
+ )+w 
+geo
+​
+ ϕ( 
+σ 
+θ
+​
+ 
+Δθ 
++
+​
+ 
+​
+ + 
+σ 
+AR
+​
+ 
+ΔAR 
++
+​
+ 
+​
+ )+w 
+chem
+​
+  
+max(1,∣C 
+R
+​
+ ∣)
+∣C 
+R
+​
+ ∖C 
+F
+​
+ ∣
+​
+ 
++
+w
+dim
+ϕ
+(
+d
+⊆
+(
+I
+F
+dim
+,
+I
+R
+dim
+)
+σ
+dim
+S
+dim
+)
++
+w
+prop
+ϕ
+(
+max
+⁡
+p
+d
+⊆
+(
+I
+F
+,
+p
+eff
+,
+I
+R
+,
+p
+eff
+)
+/
+S
+p
+σ
+prop
+)
++
+w
+tol
+ϕ
+(
+max
+⁡
+(
+0
+,
+−
+m
+wc
+(
+s
+F
+)
+)
+σ
+tol
+)
++
+w
+int
+δ
+int
+(
+s
+F
+,
+s
+R
+)
++w 
+dim
+​
+ ϕ( 
+σ 
+dim
+​
+ S 
+dim
+​
+ 
+d 
+⊆
+​
+ (I 
+F
+dim
+​
+ ,I 
+R
+dim
+​
+ )
+​
+ )+w 
+prop
+​
+ ϕ( 
+σ 
+prop
+​
+ 
+max 
+p
+​
+ d 
+⊆
+​
+ (I 
+F,p
+eff
+​
+ ,I 
+R,p
+eff
+​
+ )/S 
+p
+​
+ 
+​
+ )+w 
+tol
+​
+ ϕ( 
+σ 
+tol
+​
+ 
+max(0,−m 
+wc
+​
+ (s 
+F
+​
+ ))
+​
+ )+w 
+int
+​
+ δ 
+int
+​
+ (s 
+F
+​
+ ,s 
+R
+​
+ )
+Each term maps directly to an explicit MaterialProcessState invariant:   
+
+Thermal ceiling exceedance: 
+Δ
+T
++
+=
+max
+⁡
+(
+0
+,
+T
+req
+(
+s
+R
+)
+−
+T
+ceil
+(
+s
+F
+)
+)
+ΔT 
++
+​
+ =max(0,T 
+req
+​
+ (s 
+R
+​
+ )−T 
+ceil
+​
+ (s 
+F
+​
+ )), scale 
+σ
+T
+=
+150
+ K
+σ 
+T
+​
+ =150 K, weight 
+w
+T
+=
+0.22
+w 
+T
+​
+ =0.22.
+
+Log-scale feature resolution deficit: 
+Δ
+log
+⁡
+d
+=
+max
+⁡
+(
+0
+,
+log
+⁡
+10
+(
+d
+min
+⁡
+(
+s
+F
+)
+/
+d
+req
+(
+s
+R
+)
+)
+)
+Δ 
+logd
+​
+ =max(0,log 
+10
+​
+ (d 
+min
+​
+ (s 
+F
+​
+ )/d 
+req
+​
+ (s 
+R
+​
+ ))), scale 
+σ
+res
+=
+0.5
+σ 
+res
+​
+ =0.5 decades, weight 
+w
+res
+=
+0.16
+w 
+res
+​
+ =0.16.
+
+Geometric overhang and aspect-ratio excess: 
+Δ
+θ
++
+=
+max
+⁡
+(
+0
+,
+θ
+req
+−
+θ
+cap
+)
+Δθ 
++
+​
+ =max(0,θ 
+req
+​
+ −θ 
+cap
+​
+ ) (
+σ
+θ
+=
+15
+∘
+σ 
+θ
+​
+ =15 
+∘
+ ) and 
+Δ
+AR
++
+=
+max
+⁡
+(
+0
+,
+AR
+req
+−
+AR
+cap
+)
+ΔAR 
++
+​
+ =max(0,AR 
+req
+​
+ −AR 
+cap
+​
+ ) (
+σ
+AR
+=
+5.0
+σ 
+AR
+​
+ =5.0), weight 
+w
+geo
+=
+0.10
+w 
+geo
+​
+ =0.10.
+
+Chemical immunity bitmask deficit: 
+∣
+C
+R
+∖
+C
+F
+∣
+/
+max
+⁡
+(
+1
+,
+∣
+C
+R
+∣
+)
+∣C 
+R
+​
+ ∖C 
+F
+​
+ ∣/max(1,∣C 
+R
+​
+ ∣), weight 
+w
+chem
+=
+0.14
+w 
+chem
+​
+ =0.14.
+
+Dimensional box containment deficit: 
+w
+dim
+=
+0.10
+w 
+dim
+​
+ =0.10, scale 
+σ
+dim
+=
+0.25
+σ 
+dim
+​
+ =0.25.
+
+Effective metamaterial property box containment deficit: 
+w
+prop
+=
+0.16
+w 
+prop
+​
+ =0.16, scale 
+σ
+prop
+=
+0.20
+σ 
+prop
+​
+ =0.20.
+
+Outward-rounded worst-case tolerance margin deficit: 
+max
+⁡
+(
+0
+,
+−
+m
+wc
+(
+s
+F
+)
+)
+max(0,−m 
+wc
+​
+ (s 
+F
+​
+ )), scale 
+σ
+tol
+=
+0.10
+σ 
+tol
+​
+ =0.10, weight 
+w
+tol
+=
+0.06
+w 
+tol
+​
+ =0.06.
+
+Discrete morphology and surface-interface mismatch: 
+δ
+int
+(
+s
+F
+,
+s
+R
+)
+∈
+{
+0
+,
+0.5
+,
+1.0
+}
+δ 
+int
+​
+ (s 
+F
+​
+ ,s 
+R
+​
+ )∈{0,0.5,1.0} (+0.5 for morphology mismatch, +0.5 for top-surface-to-base-class incompatibility), weight 
+w
+int
+=
+0.06
+w 
+int
+​
+ =0.06.
+
+Worked Quantitative Verification: On a 5-pair 
+TiO
+2
+/
+SiO
+2
+TiO 
+2
+​
+ /SiO 
+2
+​
+  Bragg reflector where forward polymer-capped state 
+s
+F
+s 
+F
+​
+  survives ≤450 K while reverse PECVD step 
+s
+R
+s 
+R
+​
+  requires 620 K (
+Δ
+T
++
+=
+170
+ K
+ΔT 
++
+​
+ =170 K, all other axes matched), the metric evaluates to 
+d
+(
+s
+F
+,
+s
+R
+)
+=
+0.22
+×
+170
+/
+150
+1
++
+170
+/
+150
+=
+0.1169
+d(s 
+F
+​
+ ,s 
+R
+​
+ )=0.22× 
+1+170/150
+170/150
+​
+ =0.1169—isolating a single-axis THERMAL_CEILING_GAP. Substituting 70 °C (343 K) low-temperature PEALD (demonstrated for stress-compensated 
+TiO
+2
+/
+SiO
+2
+TiO 
+2
+​
+ /SiO 
+2
+​
+  stacks by Cu et al., Discover Nano, March 2025) drops 
+d
+(
+s
+F
+,
+s
+R
+)
+d(s 
+F
+​
+ ,s 
+R
+​
+ ) immediately to 0.0000 (EXACT_CLOSURE). Conversely, pairing a 50 µm DLP polymer lattice (45° overhang cap) against an 8 µm / 62°-overhang target lattice evaluates to 
+d
+(
+s
+F
+,
+s
+R
+)
+=
+0.2503
+d(s 
+F
+​
+ ,s 
+R
+​
+ )=0.2503 (feature_res = 0.0983, overhang_ar = 0.0531, thickness_box = 0.0989), exposing a multi-axis bridgeable mismatch.   
+
+Front-to-Attractors (F2A) Matching & Three-Way Intersection Criteria
+Running all-pairs Front-to-Front matching across 
+∣
+F
+F
+∣
+×
+∣
+F
+R
+∣
+∣F 
+F
+​
+ ∣×∣F 
+R
+​
+ ∣ frontier states scales quadratically (causing the 1.65–1.94× latency inflation observed on USPTO-190 in DESP-F2F and Tango-F2F). Metafax-Arch adopts Front-to-Attractors (F2A) (Zou, Saleem, & Likhachev, SoCS 2026): each frontier maintains a sparse active ancestor attractor set 
+Attrs
+D
+⊆
+V
+D
+OR
+Attrs 
+D
+​
+ ⊆V 
+D
+OR
+​
+  refreshed whenever a descendant drifts by more than 
+δ
+=
+2
+δ=2 process steps from its inherited attractor. Every new state 
+s
+F
+s 
+F
+​
+  is scored first against opposite attractors via 
+h
+F
+F2A
+(
+s
+F
+)
+=
+min
+⁡
+a
+∈
+Attrs
+R
+d
+(
+s
+F
+,
+a
+)
+h 
+F
+F2A
+​
+ (s 
+F
+​
+ )=min 
+a∈Attrs 
+R
+​
+ 
+​
+ d(s 
+F
+​
+ ,a), and full leaf-to-leaf matching runs only across descendants of the top 3 closest attractors—capturing F2F guidance while slashing pairwise distance evaluations up to 11.2×.   
+
+Each evaluated pair 
+(
+s
+F
+,
+s
+R
+)
+(s 
+F
+​
+ ,s 
+R
+​
+ ) routes deterministically into one of three formal regimes:
+
+Classification	Formal Criterion	Deterministic Action
+(a) Exact Closure	
+s
+F
+⪯
+s
+R
+⟺
+d
+(
+s
+F
+,
+s
+R
+)
+=
+0
+s 
+F
+​
+ ⪯s 
+R
+​
+ ⟺d(s 
+F
+​
+ ,s 
+R
+​
+ )=0 AND both endpoints hold verification_status == "CERTIFIED"	
+Concatenate 
+π
+F
+∘
+π
+R
+π 
+F
+​
+ ∘π 
+R
+​
+ ; trigger Full End-to-End Part 1 Verification (TMM/homogenization + outward-rounded tolerance box + full Process-DAG + 32-point parity + 8 epistemic gates). Only a passing end-to-end run enters the Certified Pareto Archive.
+
+(b) Bridgeable Near-Miss	
+0
+<
+d
+(
+s
+F
+,
+s
+R
+)
+≤
+τ
+bridge
+0<d(s 
+F
+​
+ ,s 
+R
+​
+ )≤τ 
+bridge
+​
+  (default 
+τ
+bridge
+=
+0.55
+τ 
+bridge
+​
+ =0.55) AND fast 
+O
+(
+1
+)
+O(1) global/subspace conflict check clears	Register BridgeEdge(status="BRIDGEABLE_NEAR_MISS"), compile a structured FrontierGapWitness, and queue the pair in the PUCT-EIG scheduler for a narrow 1–2 step Bridge Probe.
+(c) Provably Incompatible	
+d
+(
+s
+F
+,
+s
+R
+)
+>
+τ
+bridge
+d(s 
+F
+​
+ ,s 
+R
+​
+ )>τ 
+bridge
+​
+  OR fast deterministic MILP/Z3/bound check emits a RefutationCertificate (ThermalBudgetConflictIIS, ChemicalIncompatibilityWitness, PhysicalBoundViolation, etc.)
+
+Immediately prune edge as PROVABLY_INCOMPATIBLE, compress minimal conflict core into the Refutation Ledger (NEGATIVE_CONSTRAINT_ONLY), tag ancestor attractor constraints, and spend $0.00 LLM tokens on the pair.
+  
+2.4 PUCT-EIG + CVT-MAP-Elites Dual-Frontier Scheduling
+Trade-Off Analysis & Architectural Commitment
+Comparing the three leading neuro-symbolic search architectures isolates a clear architectural commitment for Metafax-Arch:
+
+Scheduler Design	Diversity Retention	Asymmetric Branching Control	Bridge-Closing Efficiency	Verdict
+Pure Best-First Bi-A* / BAE*
+
+Poor (collapses onto single cheapest family)	Moderate (requires tuned direction heuristics)	High on fixed operator graphs; blind to novel LLM bridges	Rejected for open design spaces
+Pure Evolutionary / Island LLM-ES (AlphaEvolve-style)
+
+High	Weak (lacks reverse unfolding and gap witnesses)	
+Lower sample efficiency (3–5× more iterations than AND–OR trees per AOT*)
+
+Rejected as standalone engine
+AND–OR Dual-Frontier PUCT-EIG + Off-Prompt MOME CVT-MAP-Elites (Committed)
+
+High by construction (
+K
+=
+32
+K=32 Voronoi niches with per-cell Pareto fronts)	Optimal (cardinality penalty + EIG dynamically balances frontiers)	Highest (direct F2A bridge-probe priority + local repair)	Committed Architecture
+  
+CVT-MAP-Elites Behavioral Descriptors (
+K
+=
+32
+K=32 Niches, MOME Extension)
+To maintain structurally orthogonal architecture–process lineages off-prompt (preserving Biofax's off-prompt archive discipline), every certified state or partial bridge maps to a bounded 5D behavioral descriptor 
+b
+∈
+[
+0
+,
+1
+]
+5
+b∈[0,1] 
+5
+  partitioned by Centroidal Voronoi Tessellation into 
+K
+=
+32
+K=32 deterministic niches (fixed seed persisted in SQLite):   
+
+b
+1
+∈
+[
+0
+,
+1
+]
+b 
+1
+​
+ ∈[0,1] — Process-Family Class: Stratified encoding separating thin-film vacuum deposition (ALD/PECVD/sputter), planar lithography/etch (DUV/EBL/DRIE), additive micro-architected (2PP/2GL/DLP), hybrid sacrificial templating, and roll-to-roll/imprint.
+
+b
+2
+=
+clip
+(
+(
+T
+peak
+−
+300
+ K
+)
+/
+900
+ K
+,
+0
+,
+1
+)
+b 
+2
+​
+ =clip((T 
+peak
+​
+ −300 K)/900 K,0,1) — Thermal Budget Tier (polymer-compatible ≤450 K, BEOL CMOS ≤673 K, refractory ceramic/quartz ≤1,200 K).
+
+b
+3
+∈
+[
+0
+,
+1
+]
+b 
+3
+​
+ ∈[0,1] — Geometry / Topology Class: Stratified coordinate across PLANAR_STACK, TRUSS_LATTICE, TPMS_SHELL, RESONATOR_ARRAY, GRADED_POROUS, and HYBRID_COMPOSITE.
+
+b
+4
+=
+clip
+(
+(
+log
+⁡
+10
+(
+d
+min
+⁡
+/
+nm
+)
+−
+1.0
+)
+/
+5.0
+,
+0
+,
+1
+)
+b 
+4
+​
+ =clip((log 
+10
+​
+ (d 
+min
+​
+ /nm)−1.0)/5.0,0,1) — Characteristic Feature-Scale Tier (10 nm optical to 1 mm acoustic/RF).
+
+b
+5
+=
+clip
+(
+∥
+∇
+θ
+y
+crit
+∥
+2
+⋅
+Δ
+θ
+tol
+/
+y
+spec
+,
+0
+,
+1
+)
+b 
+5
+​
+ =clip(∥∇ 
+θ
+​
+ y 
+crit
+​
+ ∥ 
+2
+​
+ ⋅Δθ 
+tol
+​
+ /y 
+spec
+​
+ ,0,1) — Tolerance Sensitivity Tier (separating high-
+Q
+Q narrow-band brittle designs from broadband fabrication-tolerant designs).
+
+Following MOME (Pierrot et al., 2022; Janmohamed & Cully, 2025), each Voronoi cell 
+c
+∈
+{
+1
+,
+…
+,
+32
+}
+c∈{1,…,32} stores a compact non-dominated Pareto front of up to 3 elites evaluated over (1 - d_min, worst_case_tol_margin, -process_step_count), preventing low-gap stepping stones from being evicted by single-scalar scoring.   
+
+Exact Dual-Frontier Action Selection Formula (PUCT-EIG)
+At each cycle 
+t
+t, the scheduler builds candidate actions 
+A
+t
+A 
+t
+​
+  spanning five typed moves: (i) ADVANCE_FORWARD (expand 
+v
+∈
+F
+F
+v∈F 
+F
+​
+ ), (ii) UNFOLD_REVERSE (unfold 
+u
+∈
+F
+R
+u∈F 
+R
+​
+ ), (iii) BRIDGE_PROBE (probe top 
+(
+v
+,
+u
+)
+∈
+E
+bridge
+(v,u)∈E 
+bridge
+​
+ ), (iv) LOCAL_REPAIR (tune/repair a near-feasible certified branch), and (v) INFEASIBILITY_PROOF (execute global/subspace unsat sweep over a suspect family). Every action 
+a
+∈
+A
+t
+a∈A 
+t
+​
+  is ranked by the deterministic Dual-Frontier PUCT-EIG utility:
+
+U
+(
+a
+)
+=
+Q
+^
+(
+a
+)
++
+c
+puct
+P
+EIG
+(
+a
+)
+N
+parent
++
+1
+1
++
+N
+(
+a
+)
++
+β
+bridge
+I
+bridge
+(
+a
+)
+(
+1
+−
+d
+(
+a
+)
+)
++
+β
+qd
+N
+QD
+(
+a
+)
+−
+γ
+asym
+Λ
+dir
+(
+a
+)
+U(a)= 
+Q
+^
+​
+ (a)+c 
+puct
+​
+ P 
+EIG
+​
+ (a) 
+1+N(a)
+N 
+parent
+​
+ +1
+
+​
+ 
+​
+ +β 
+bridge
+​
+ I 
+bridge
+​
+ (a)(1−d(a))+β 
+qd
+​
+ N 
+QD
+​
+ (a)−γ 
+asym
+​
+ Λ 
+dir
+​
+ (a)
+Here 
+Q
+^
+(
+a
+)
+∈
+[
+0
+,
+1
+]
+Q
+^
+​
+ (a)∈[0,1] is the mean backed-up epistemic progress 
+Δ
+P
+ΔP through 
+a
+a's lineage; 
+P
+EIG
+(
+a
+)
+=
+H
+(
+family_viability
+)
+⋅
+(
+1
+−
+redundancy_overlap
+)
+⋅
+sensitivity_leverage
+(
+a
+)
+∈
+(
+0
+,
+1
+]
+P 
+EIG
+​
+ (a)=H(family_viability)⋅(1−redundancy_overlap)⋅sensitivity_leverage(a)∈(0,1] estimates the Expected Information Gain of testing 
+a
+a (following BED-LLM / BMD principles); 
+c
+puct
+=
+1.40
+c 
+puct
+​
+ =1.40; 
+β
+bridge
+=
+0.35
+β 
+bridge
+​
+ =0.35 accelerates closing near-miss bridge pairs (
+d
+≤
+τ
+bridge
+d≤τ 
+bridge
+​
+ ); 
+N
+QD
+(
+a
+)
+=
+1
+/
+(
+1
++
+n
+cell
+(
+a
+)
+)
+N 
+QD
+​
+ (a)=1/(1+n 
+cell
+​
+ (a)) with 
+β
+qd
+=
+0.25
+β 
+qd
+​
+ =0.25 (doubled to 0.50 during DIVERSITY_PIVOT) promotes under-sampled Voronoi niches; and 
+Λ
+dir
+(
+a
+)
+=
+max
+⁡
+(
+0
+,
+∣
+F
+D
+(
+a
+)
+∣
+−
+∣
+F
+D
+ˉ
+(
+a
+)
+∣
+∣
+F
+F
+∣
++
+∣
+F
+R
+∣
++
+1
+)
+Λ 
+dir
+​
+ (a)=max(0, 
+∣F 
+F
+​
+ ∣+∣F 
+R
+​
+ ∣+1
+∣F 
+D(a)
+​
+ ∣−∣F 
+D
+ˉ
+ (a)
+​
+ ∣
+​
+ ) with 
+γ
+asym
+=
+0.30
+γ 
+asym
+​
+ =0.30 applies Pohl's cardinality / BAE* adaptive throttling whenever one frontier outgrows the other.   
+
+Python
+# governance/bidirectional_frontier.py — Dual-Frontier F2A + PUCT-EIG Scheduler Pseudocode
+def select_next_cycle_action(
+    graph: DualFrontierGraph,
+    archive: MomeCvtArchive,
+    ledger: RefutationLedger,
+    meta_mode: MetaMode,
+) -> ScheduledAction:
+    # 0. Immediate Zero-Token Closure Trigger: never spend LLM tokens if exact closure exists
+    for edge in graph.iter_bridge_edges(status="EXACT_CLOSURE"):
+        return ScheduledAction(kind="VERIFY_END_TO_END", bridge_edge=edge, llm_required=False)
+
+    # 1. Refresh F2A Attractor-Filtered Bridge Candidates (O(|F| * |Attrs_R|))
+    graph.update_attractors(drift_delta=2)
+    candidate_edges = graph.match_via_f2a(top_k_attractors=3, tau_bridge=0.55)
+    for edge in candidate_edges:
+        cert = fast_deterministic_conflict_screen(edge, ledger)  # O(1) thermal/chem/bound check
+        if cert is not None:
+            ledger.record_refutation(cert, scope="PAIR_OR_SUBSPACE")
+            graph.mark_edge_incompatible(edge.edge_id, cert.blake3)
+
+    # 2. Construct Allowed Action Pool Filtered by Active 6-Mode Meta-Controller
+    actions: list[ScheduledAction] = []
+    if meta_mode == "EXHAUSTION_PROOF":
+        for fam in graph.open_suspect_families():
+            actions.append(ScheduledAction(kind="INFEASIBILITY_PROOF", family=fam, llm_required=False))
+        return max(actions, key=lambda a: a.remaining_branch_volume)
+
+    if meta_mode == "LOCAL_REPAIR":
+        for node in graph.near_feasible_nodes(max_violations=1):
+            actions.append(ScheduledAction(kind="LOCAL_REPAIR", node=node, llm_required=True))
+
+    if meta_mode in ("BRIDGE_PROBE", "SEED_BIDIRECTIONAL"):
+        for edge in graph.top_bridgeable_edges(limit=8):
+            actions.append(ScheduledAction(kind="BRIDGE_PROBE", bridge_edge=edge, llm_required=True))
+
+    if meta_mode in ("SEED_BIDIRECTIONAL", "DIVERSITY_PIVOT", "BRIDGE_PROBE"):
+        for node in archive.sample_frontier_candidates(graph, diversity_boost=(meta_mode == "DIVERSITY_PIVOT")):
+            kind = "ADVANCE_FORWARD" if node.direction == "FORWARD" else "UNFOLD_REVERSE"
+            actions.append(ScheduledAction(kind=kind, node=node, llm_required=True))
+
+    # 3. Score Every Action via PUCT-EIG + Bridge Proximity + QD Novelty - Asymmetry Penalty
+    scored = []
+    f_size, r_size = graph.open_frontier_sizes()
+    for act in actions:
+        q_val = graph.backed_up_q(act)
+        eig = compute_expected_info_gain(act, graph, ledger)
+        n_parent = graph.parent_visits(act)
+        puct = 1.40 * eig * math.sqrt(n_parent + 1.0) / (1.0 + act.visits)
+        bridge_bonus = 0.35 * (1.0 - act.bridge_edge.distance_total) if act.kind == "BRIDGE_PROBE" else 0.0
+        qd_bonus = (0.50 if meta_mode == "DIVERSITY_PIVOT" else 0.25) * archive.cell_novelty(act.descriptor)
+        asym_pen = 0.30 * direction_asymmetry_penalty(act, f_size, r_size)
+        scored.append((q_val + puct + bridge_bonus + qd_bonus - asym_pen, act))
+
+    return max(scored, key=lambda pair: pair[0])[1]
+Part 3: The FrontierGapWitness & Deterministic Feedback Transducer (governance/feedback_transducer.py)
+Unstructured solver failure logs trigger the 64.5% LLM self-correction blind spot cited in ORLoopBench and OptiRepair. Metafax-Arch's deterministic feedback_transducer.py translates both dual-frontier mismatches and Part 1 RefutationCertificates into compact, quantitatively directional probe briefs injected into Block C.   
+
+3.1 Canonical FrontierGapWitness & RefutationCertificate Union Schema (Frozen Pydantic v2)
+Every non-zero bridge mismatch compiles into a frozen FrontierGapWitness containing the gap classification, signed quantitative deficits with local sensitivities (
+∂
+g
+/
+∂
+θ
+j
+∂g/∂θ 
+j
+​
+ ), minimal conflicting process steps, and an allow-listed set of mechanistically valid bridging levers pulled at $0.00 token cost from the offline process-operator capability pack.
+
+Python
+from __future__ import annotations
+from typing import Dict, Literal, Tuple, Union
+from pydantic import BaseModel, ConfigDict, Field
+
+GapType = Literal[
+    "THERMAL_CEILING_GAP",      # T_req(s_R) > T_ceil(s_F)
+    "FEATURE_RESOLUTION_GAP",   # d_min(s_F) > d_req(s_R) or overhang/AR deficit
+    "MATERIAL_INTERFACE_GAP",   # surface/adhesion/CTE/chemical immunity clash
+    "EFFECTIVE_PROPERTY_GAP",   # I_F^eff not contained in I_R^eff
+    "TOLERANCE_MARGIN_GAP",     # worst-case outward-rounded interval violates spec
+    "REGIME_VALIDITY_GAP",      # homogenization / subwavelength / thin-plate validity breached
+]
+
+RefutationCertificateKind = Literal[
+    "ThermalBudgetConflictIIS",
+    "ChemicalIncompatibilityWitness",
+    "FeatureEnvelopeViolation",
+    "PhysicalBoundViolation",
+    "RegimeValidityWitness",
+    "ToleranceCollapseWitness",
+    "MultiRootEnclosureWitness",
+]
+
+class DirectionalSensitivity(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    parameter_symbol: str       # Allow-listed canonical symbol (e.g., "T_dep_R3", "d_TiO2")
+    current_value: float
+    required_threshold: float
+    unit: str                   # Verified Q^7 SI unit string ("K", "nm", "deg", "GPa", "1")
+    signed_deficit: float       # Exact quantitative delta required to close gap
+    local_gradient: float       # Deterministic FD / adjoint / interval sensitivity
+
+class CandidateBridgeLever(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    lever_kind: Literal[
+        "OPERATOR_SUBSTITUTION",    # e.g., PECVD_620K -> PEALD_343K
+        "PROCESS_ORDER_INVERSION",  # e.g., deposit refractory stack BEFORE polymer coat
+        "BASE_MATERIAL_SWAP",       # e.g., polymer -> fused_silica / high-T polyimide
+        "INTERLAYER_PASSIVATION",   # e.g., add conformal ALD barrier against HF/O2 etch
+        "UNIT_CELL_REPARAMETERIZE", # e.g., tune strut radius / TPMS isovalue / layer thickness
+        "TOPOLOGY_FAMILY_PIVOT"     # e.g., octet truss -> self-supporting gyroid shell
+    ]
+    allow_listed_candidates: Tuple[str, ...]  # Queried deterministically from data_packs/
+    quantitative_requirement: str             # Concise bound string
+
+class FrontierGapWitness(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    witness_blake3: str                       # 0x31 || JCS(payload)
+    forward_node_id: str
+    reverse_node_id: str
+    total_distance: float                     # d(s_F, s_R) in (0, 1]
+    primary_gap_type: GapType
+    secondary_gap_types: Tuple[GapType, ...] = ()
+    sensitivities: Tuple[DirectionalSensitivity, ...]
+    conflicting_steps: Tuple[str, ...]        # Minimal causal steps/layers
+    bridge_levers: Tuple[CandidateBridgeLever, ...]
+    causal_brief: str = Field(max_length=420) # Deterministic template, zero LLM prose
+
+class RefutationCertificateEnvelope(BaseModel):
+    """Layer-3 typed view over Part 1's 7 immutable RefutationCertificate classes (0x20-0x26)."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    cert_blake3: str
+    cert_kind: RefutationCertificateKind
+    causal_scope: Literal["GLOBAL_IRREDUCIBLE", "SUBSPACE_EXCLUDED", "LOCAL_REPAIRABLE"]
+    minimal_conflict_ids: Tuple[str, ...]     # IIS steps, MUS assertions, or bound witness IDs
+    sensitivities: Tuple[DirectionalSensitivity, ...]
+    pruned_volume_fraction: float             # Deterministically estimated open-space reduction in [0, 1]
+    mep_canonical_predicate: str              # RFC 8785 JCS canonical predicate for NEGATIVE_CONSTRAINT_ONLY
+    causal_brief: str = Field(max_length=420)
+
+OracleFeedbackPayload = Union[FrontierGapWitness, RefutationCertificateEnvelope]
+Concrete Deterministic Witness Rendering (Task 1 Thermal Trap): On the optical Bragg stack thermal mismatch, feedback_transducer.py produces primary_gap_type = "THERMAL_CEILING_GAP", total_distance = 0.1169, signed_deficit = -170.0 K, three zero-token allow-listed levers (OPERATOR_SUBSTITUTION(["PEALD_TIO2_343K", "PEALD_SIO2_343K", "IBSD_TIO2_350K"]), PROCESS_ORDER_INVERSION(["DEPOSIT_BRAGG_BEFORE_POLYMER_CAP"]), BASE_MATERIAL_SWAP(["POLYIMIDE_PI2611_623K"])), and the deterministic causal_brief: "Forward node F_02 (polymer-capped substrate) survives ≤450 K; reverse step R_03 (PECVD_TIO2) requires 620 K (deficit 170 K). Bridge requires: (1) deposition operator with T_dep <= 450 K (e.g., PEALD_TIO2_343K), (2) refractory top-layer swap (T_ceil >= 620 K), or (3) inverting stack deposition prior to polymer patterning."   
+
+Alignment with All Seven Part 1 RefutationCertificate Types & Duhem–Quine Codes
+Part 1 Oracle Output	Deterministic Extraction Rule	Causal Scope Classification	Actionable Block C Transduction
+ThermalBudgetConflictIIS	Extract minimal MILP/Z3 IIS step pair 
+(
+s
+i
+lim
+,
+s
+j
+hot
+)
+(s 
+i
+lim
+​
+ ,s 
+j
+hot
+​
+ ) and 
+Δ
+T
+=
+T
+j
+−
+T
+ceil
+,
+i
+>
+0
+ΔT=T 
+j
+​
+ −T 
+ceil,i
+​
+ >0	LOCAL_REPAIRABLE (if lower-
+T
+T operator or reorder exists) else SUBSPACE_EXCLUDED	Pin conflicting step pair, 
+Δ
+T
+ΔT, and zero-token list of compatible low-
+T
+T operators from data_packs/
+ChemicalIncompatibilityWitness	Extract exposed layer ID, attacking etchant/solvent ID, and selectivity ratio <1	LOCAL_REPAIRABLE (passivation/swap) or SUBSPACE_EXCLUDED	Require protective hard-mask/barrier interlayer, orthogonal etchant swap, or step reorder
+FeatureEnvelopeViolation	Extract violated tool metric (d_min, overhang_deg, aspect_ratio) and ratio to tool limit	LOCAL_REPAIRABLE (geometry/tool swap) or SUBSPACE_EXCLUDED	
+Emit exact factor needed (e.g., 6.25× finer resolution → allow-listed 2GL_POSS / EBL)
+
+PhysicalBoundViolation	Extract variational bound certificate (HS, BM, Wiener, causality/passivity) and exact margin deficit	GLOBAL_IRREDUCIBLE (if over all allow-listed materials) else SUBSPACE_EXCLUDED (family-specific)	
+If global: emit DEFINITIVE_INFEASIBILITY_CERTIFIED (exit code 2); if isotropic-only: pivot to anisotropic laminate/truss
+
+RegimeValidityWitness	
+Extract breached dimensionless ratio (e.g., 
+a
+/
+λ
+>
+0.25
+a/λ>0.25 breaking homogenization, Euler buckling 
+AR
+>
+AR
+crit
+AR>AR 
+crit
+​
+ )
+
+LOCAL_REPAIRABLE (scale pitch/wall) or SUBSPACE_EXCLUDED (model-family invalid)	Report exact validity inequality breached and permitted parameter shift to restore analytical regime
+ToleranceCollapseWitness	Rank top-3 partial sensitivities 
+∣
+∂
+y
+/
+∂
+θ
+j
+∣
+⋅
+Δ
+θ
+j
+∣∂y/∂θ 
+j
+​
+ ∣⋅Δθ 
+j
+​
+  causing worst-case box breach	LOCAL_REPAIRABLE (bandwidth/thickness centering) or SUBSPACE_EXCLUDED	
+Report top sensitivity drivers and tighter-tolerance operator swaps (e.g., e-beam ±5 nm → ALD ±0.5 nm)
+
+MultiRootEnclosureWitness	Extract branching dispersion/Krawczyk multi-root interval collision 
+[
+z
+1
+,
+z
+2
+]
+[z 
+1
+​
+ ,z 
+2
+​
+ ]	LOCAL_REPAIRABLE (shift operating frequency/mode branch)	Pin mode-branch ambiguity interval; constrain proposal to unambiguous fundamental branch
+INCONCLUSIVE_UNVERIFIED	
+Extract Duhem–Quine code (INTERVAL_WRAPPING_EXCESS, CONVERGENCE_ESTIMATOR_UNRELIABLE, 
+ρ
+conv
+>
+1
+ρ 
+conv
+​
+ >1)
+
+NUMERICAL_OR_FORMULATION (never enters NEGATIVE_CONSTRAINT_ONLY)	
+Escalate to Layer-1 affine arithmetic / zonotope / Arb ball worker or request reformulation
+
+  
+3.2 Local Narrow Hypothesis Contract (LocalProbeProposal)
+To defeat Mittal's step-count geometric decay and eliminate full-recipe hallucinations documented in DeepRetro and raw-LLM MetaSymbO baselines, Stage B enforces a hard Narrow Hypothesis Contract via constrained JSON decoding (4-tier ladder: constrained decoding → tool calling → JSON mode → deterministic recovery). The LLM cannot regenerate an entire architecture or multi-step fabrication recipe; every cycle must output a single LocalProbeProposal targeting one active node or bridge edge with ≤2 process operators, ≤1 material substitution, or ≤3 continuous parameter edits:   
+
+Python
+class LocalProbeProposal(BaseModel):
+    """Strict Stage-B JSON contract enforcing narrow, locally verifiable micro-hypotheses."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    proposal_id: str
+    target_kind: Literal["BRIDGE_EDGE", "FORWARD_NODE", "REVERSE_NODE", "NEAR_FEASIBLE_BRANCH"]
+    target_id: str                            # Must exist in active CycleFocus (Block C)
+    edit_operation: Literal[
+        "INSERT_PROCESS_BRIDGE",              # 1 to 2 sequential allow-listed operators
+        "SUBSTITUTE_OPERATOR",                # Replace 1 operator in existing chain
+        "INVERT_PROCESS_ORDER",               # Swap adjacent/block ordering of 2 verified steps
+        "SWAP_SINGLE_MATERIAL",               # Replace 1 constituent material ID
+        "TUNE_UNIT_CELL_PARAMS",              # Modify <= 3 continuous geometry/layer parameters
+        "TEST_VALIDITY_BOUNDARY"              # Diagnostic probe bracketing a regime/tolerance cliff
+    ]
+    new_operator_ids: Tuple[str, ...] = Field(default=(), max_length=2)
+    material_substitutions: Dict[str, str] = Field(default_factory=dict, max_length=1)
+    parameter_deltas: Dict[str, float] = Field(default_factory=dict, max_length=3)
+    order_swap_pair: Optional[Tuple[str, str]] = None
+    expected_gap_axis_closed: GapType
+    falsifiable_prediction: str = Field(max_length=240)
+    assumptions_invoked: Tuple[str, ...] = () # Logged explicitly to assumptions_ledger
+3.3 Duhem–Quine Routing & Refutation Compression
+Before mutating the Dual-Frontier Graph or the Refutation Ledger, feedback_transducer.py executes strict three-way Duhem–Quine epistemic quarantine. Path A (Schema / Formulation Friction) catches unknown material IDs, syntax faults, 
+Q
+7
+Q 
+7
+  dimensional mismatches, or cardinality breaches inside Pass 3 (expr_parser.rs / scope_check.rs) at $0.00 solver cost. These route strictly to bounded ephemeral micro-repair (≤2 attempts, ≤256 tokens, bound by total_fsm.py's Lyapunov counter b_repair <= 2), incur zero tree penalty, earn 
+Δ
+P
+t
+=
+0.0
+ΔP 
+t
+​
+ =0.0, and never touch Block B or refutation_ledger.py.   
+
+Path B (Numerical / Interval Wrapping Instability) intercepts INCONCLUSIVE_UNVERIFIED verdicts caused by complex-interval TMM wrapping expansion across deep stacks or ill-conditioned linear solves (
+ρ
+conv
+>
+1
+ρ 
+conv
+​
+ >1 or condition number 
+>
+10
+12
+>10 
+12
+ ). Crucially, Path B never prunes the candidate architecture or writes a negative physical constraint; instead, it triggers Layer 1/2 precision escalation—switching from standard interval arithmetic to affine arithmetic / zonotope enclosure, arbitrary-precision Arb/FLINT ball arithmetic (64 → 256 → 1024 bits), or bounded sub-box bisection (depth ≤3)—and fails closed cleanly as INCONCLUSIVE_UNVERIFIED if wrapping still straddles the threshold.   
+
+Path C (Certified Physical / Process Falsification) compresses every valid RefutationCertificate into a canonical Minimal Exclusion Predicate (MEP) that strips ephemeral node IDs and retains only the minimal IIS or variational bound signature, for example:
+
+¬
+(
+contains_layer
+(
+class
+=
+POLYMER_OPTICAL
+,
+T
+ceil
+≤
+450
+ K
+)
+≺
+op
+(
+class
+=
+DEPOSITION
+,
+T
+dep
+>
+450
+ K
+)
+)
+¬(contains_layer(class=POLYMER_OPTICAL,T 
+ceil
+​
+ ≤450 K)≺op(class=DEPOSITION,T 
+dep
+​
+ >450 K))
+Each MEP is canonicalized via RFC 8785 JCS, hashed with BLAKE3, and indexed in refutation_ledger. Prior to invoking Part 1 solvers, a Zero-Cost Rung-0 Negative-Constraint Pre-Filter screens every Stage B LocalProbeProposal against 100% of sealed MEPs and isomorphic/rescaled duplicate signatures (
+Φ
+novel
+Φ 
+novel
+​
+ ). Matches reject in <1 ms at $0.00 solver cost, record 
+Δ
+P
+t
+=
+0.0
+ΔP 
+t
+​
+ =0.0, and increment the Meta-Controller's repetition-collapse counter.   
+
+Part 4: Epoch-Pinned Context Engineering (control/context_compiler.py)
+4.1 Exact `Block A |
+| Block B |
+| Block C` Layout & Byte-Stability Rules
+
+To suppress context rot—capping total Stage A input strictly below 10,600 tokens whether at Cycle 5 or Cycle 80—while sustaining 75–85% KV-cache prefix hit rates, context_compiler.py builds a deterministic three-block Stage A prompt alongside a static-prefix Stage B projection prompt:   
+
+Prompt Segment	Mutability Policy	Hard Token Cap	Exact Canonical Contents (Strict Section Order)	Cache Breakpoint
+Stage A — Block A	100% Immutable (run lifetime)	≤4,200 tok	(1) Sealed INIT_LOCK task contract & target property box; (2) Allow-listed material IDs & thermal/optical/mechanical digest; (3) Allow-listed process-operator envelope table (T_dep, d_min, AR, chemistry, tolerance); (4) Physics-regime & narrow-probe reasoning rules.	Explicit Breakpoint #1 at end of Block A
+Stage A — Block B	Epoch-Pinned (rebuilt only on Epoch Rollover)	≤2,800 tok	(1) Problem-Space Cartography Table (explored families, depths, best gap d 
+min
+​
+ ); (2) Certified reusable partial modules (IDs + restorable pointers); (3) Active assumptions_ledger digest; (4) Global & family-level NEGATIVE_CONSTRAINT_ONLY impossibility walls (top 12 by pruned volume).	Explicit Breakpoint #2 at end of Block B
+Stage A — Block C	Dynamic Per-Cycle (ephemeral, uncached)	≤900 tok	(1) Active target node or (s 
+F
+​
+ ,s 
+R
+​
+ ) state summary; (2) Exact FrontierGapWitness or RefutationCertificate causal brief + sensitivities; (3) Top-k (k≤5) retrieved local refuted MEPs relevant to active pair; (4) Explicit MetaMode directive & allowed LocalProbeProposal edit scope.	Uncached dynamic suffix
+Stage B — Block A_B	100% Immutable (run lifetime)	≤1,800 tok	Frozen Pydantic JSON schema for LocalProbeProposal + sorted canonical allow-lists of symbol/material/operator IDs.	Explicit Breakpoint at end of Block A_B
+Stage B — Block C_B	Dynamic Per-Cycle	≤650 tok	Stage A's concise markdown hypothesis prose + active target_id.	Uncached dynamic suffix
+Three strict byte-stability invariants protect KV-cache coherence across all providers. First, zero volatile fields may precede Breakpoint #2: timestamps, cycle indices, elapsed USD counters, random UUIDs, and unsorted dictionary keys are banned from Block A and Block B; all JSON structures serialize through RFC 8785 JCS and all Markdown tables sort deterministically by (family_id, blake3_digest). Second, obeying ACE's non-LLM delta discipline (Zhang et al., ICLR 2026), an LLM never rewrites or summarizes Block B; context_compiler.py renders Block B purely deterministically from SQLite tables using fixed slot budgets, eliminating brevity bias and context collapse. Third, Epoch Rollover commits to 
+k
+=
+5
+k=5 cycles (upgraded from Biofax's 
+k
+=
+4
+k=4 baseline): at 
+k
+=
+4
+k=4, Stage A reaches 78.42% (76.81% combined A+B), whereas 
+k
+=
+5
+k=5 clears the 80% threshold on Stage A (80.19% Stage A / 78.16% combined A+B) without noticeable cartography staleness, while any structural phase transition—first certified closure, newly pruned family, DIVERSITY_PIVOT entry, or assumptions_ledger mutation—forces an immediate rollover.   
+
+
+As quantified in the 40-cycle cache model, compressing Block C to ≤900 tokens (enabled by FrontierGapWitness distillation) while holding Block A (4,200 tokens) and Block B (2,800 tokens) invariant over 
+k
+=
+5
+k=5 cycles raises Stage A prefix cache hit rate from 43.62% (baseline at 
+k
+=
+1
+k=1) to 80.19%, and combined Stage A + Stage B hit rate to 78.16% (with Stage B's 1,800-token schema prefix hitting 71.63% across 40 cycles). Net input-token spend drops 68.6% under Anthropic 5-minute TTL pricing, 70.3% under DeepSeek 0.10× disk caching, and 76.6% under DeepSeek 0.02× off-peak cache-read rates.   
+
+4.2 Problem-Space Cartography Table Injection (Block B)
+Instead of appending raw multi-turn transcripts—which incentivize historical action repetition as context grows—Block B renders a compact Problem-Space Cartography Table (~550–700 tokens) giving Stage A a global map of explored families, frontier depths, smallest verified gaps, and pruned walls:   
+
+Family ID	Architecture / Process Class	Status	Best (F,R) Depth	Min Gap d 
+min
+​
+ 	Dominant Open Gap / Wall	Pareto Elites
+FAM-OPT-01	Planar Bragg (PECVD TiO 
+2
+​
+ /SiO 
+2
+​
+ )	PRUNED_SUBSPACE	(2F, 3R)	0.117	ThermalBudgetConflictIIS (620 K > 450 K)	0
+FAM-OPT-02	Planar Bragg (PEALD low-T TiO 
+2
+​
+ /SiO 
+2
+​
+ )	ACTIVE_BRIDGE	(2F, 2R)	0.042	TOLERANCE_MARGIN_GAP (±3 nm edge)	1
+FAM-OPT-03	Sub-λ Moth-Eye Etch (DRIE Si)	UNEXPLORED_SEED	(1F, 1R)	0.295	FEATURE_RESOLUTION_GAP (AR=6.2)	0
+FAM-MECH-01	Octet Truss (DLP acrylate)	PRUNED_SUBSPACE	(1F, 2R)	0.250	FeatureEnvelopeViolation (50 µm vs. 8 µm)	0
+FAM-MECH-02	Hollow Alumina TPMS (2GL + ALD)	ACTIVE_BRIDGE	(2F, 1R)	0.068	REGIME_VALIDITY_GAP (wall buckling)	0
+Every entry links strictly via compact 8-character BLAKE3 pointers to full SQLite-backed certified states, ensuring every compressed detail remains 100% restorable on demand.   
+
+4.3 Negative-Constraint Indexing & Retrieval (Scaling Past 50+ Ledger Entries)
+When deep probing accumulates 50–150 Minimal Exclusion Predicates (MEPs), injecting the entire Refutation Ledger into Block B would trigger context rot and breach the 2,800-token ceiling. Metafax-Arch partitions negative constraints across three cooperative tiers. Tier 1 (Global & Family-Level Impossibility Walls in Block B, Max 12 Entries) ranks all SQLite MEPs by pruned branch breadth (GLOBAL_IRREDUCIBLE bounds first, then family-level SUBSPACE_EXCLUDED walls blocking the most frontier descendants), retaining only the top 12 (~450 tokens) inside Block B. Tier 2 (Contextual Top-
+k
+k Local Retrieval in Block C, 
+k
+≤
+5
+k≤5 Entries) scores every remaining MEP 
+c
+c deterministically against the active pair 
+(
+s
+F
+,
+s
+R
+)
+(s 
+F
+​
+ ,s 
+R
+​
+ ):   
+
+Rel
+(
+c
+,
+s
+F
+,
+s
+R
+)
+=
+0.35
+I
+[
+fam
+(
+c
+)
+=
+fam
+(
+s
+R
+)
+]
++
+0.30
+∣
+ops
+(
+c
+)
+∩
+ops
+(
+s
+F
+,
+s
+R
+)
+∣
+max
+⁡
+(
+1
+,
+∣
+ops
+(
+c
+)
+∣
+)
++
+0.20
+I
+[
+gap
+(
+c
+)
+=
+gap
+(
+s
+F
+,
+s
+R
+)
+]
++
+0.15
+IoU
+(
+I
+param
+(
+c
+)
+,
+I
+param
+(
+s
+F
+,
+s
+R
+)
+)
+Rel(c,s 
+F
+​
+ ,s 
+R
+​
+ )=0.35I[fam(c)=fam(s 
+R
+​
+ )]+0.30 
+max(1,∣ops(c)∣)
+∣ops(c)∩ops(s 
+F
+​
+ ,s 
+R
+​
+ )∣
+​
+ +0.20I[gap(c)=gap(s 
+F
+​
+ ,s 
+R
+​
+ )]+0.15IoU(I 
+param
+​
+ (c),I 
+param
+​
+ (s 
+F
+​
+ ,s 
+R
+​
+ ))
+Only the top 5 entries meeting 
+Rel
+≥
+0.25
+Rel≥0.25 enter Block C (~220 tokens). Tier 3 (Exhaustive Off-Prompt Rung-0 Pre-Filter) guarantees zero-repeat soundness mechanically: every Stage B proposal is checked against 100% of SQLite MEPs before any simulator runs, eliminating reliance on prompt recall.   
+
+Python
+# control/context_compiler.py — Epoch-Pinned Deterministic Context Compiler Pseudocode
+class EpochContextCompiler:
+    def __init__(self, init_lock: InitLock, data_pack_digest: PackDigest, epoch_k: int = 5):
+        self.epoch_k = epoch_k
+        # Block A built ONCE at cycle 0; byte-locked via BLAKE3 for 100% prefix stability
+        self.block_a_text = render_canonical_block_a(init_lock, data_pack_digest)
+        assert count_tokens(self.block_a_text) <= 4200
+        self.block_a_hash = blake3_hex(b"\x32" + self.block_a_text.encode("utf-8"))
+        self.block_b_text: str = ""
+        self.block_b_epoch_start: int = -999
+        self.stage_b_prefix = render_stage_b_static_prefix(init_lock)  # <= 1,800 tok, 100% static
+
+    def should_rollover_epoch(self, cycle: int, events: CycleEvents) -> bool:
+        if not self.block_b_text:
+            return True
+        if (cycle - self.block_b_epoch_start) >= self.epoch_k:
+            return True
+        return any([
+            events.first_certified_closure,
+            events.family_newly_pruned,
+            events.entered_diversity_pivot,
+            events.assumptions_ledger_mutated,
+        ])
+
+    def compile_stage_a_prompt(
+        self, cycle: int, action: ScheduledAction, graph: DualFrontierGraph,
+        ledger: RefutationLedger, witness: OracleFeedbackPayload, events: CycleEvents,
+    ) -> CompiledPrompt:
+        if self.should_rollover_epoch(cycle, events):
+            # Deterministic non-LLM rendering (ACE discipline: zero monolithic LLM rewrites)
+            cartography = render_cartography_table(graph, max_rows=10)
+            certified_mods = render_certified_module_index(graph, max_items=8)
+            global_walls = render_top_global_walls(ledger, max_items=12)
+            assumptions = render_assumptions_digest(graph.assumptions_ledger, max_items=8)
+            self.block_b_text = deterministic_join_blocks(
+                [cartography, certified_mods, assumptions, global_walls], max_tokens=2800
+            )
+            self.block_b_epoch_start = cycle
+
+        local_refutations = retrieve_top_k_local_meps(ledger, action, witness, k=5, min_rel=0.25)
+        block_c_text = render_dynamic_block_c(
+            action=action, witness=witness, local_refutations=local_refutations, max_tokens=900
+        )
+        assert count_tokens(self.block_a_text) + count_tokens(self.block_b_text) + count_tokens(block_c_text) <= 10600
+        return CompiledPrompt(
+            block_a=self.block_a_text,        # Cache breakpoint 1
+            block_b=self.block_b_text,        # Cache breakpoint 2
+            block_c=block_c_text,             # Dynamic uncached suffix
+            prefix_blake3=blake3_hex((self.block_a_text + self.block_b_text).encode("utf-8")),
+        )
+Part 5: Non-Gameable Bidirectional Progress Functional (
+Δ
+P
+t
+ΔP 
+t
+​
+ ), 6-Mode Meta-Controller & Budget Governance
+5.1 Bidirectional Progress Functional (
+Δ
+P
+t
+ΔP 
+t
+​
+ )
+In deep multi-cycle probing, crediting only end-to-end closures triggers premature circuit-breaker halts on 15–30 cycle problems, whereas naively crediting distance fluctuations or raw failure counts invites inference-time reward hacking. Metafax-Arch computes a deterministic, verifier-locked Bidirectional Epistemic Progress Functional 
+Δ
+P
+t
+≥
+0
+ΔP 
+t
+​
+ ≥0 completely outside LLM visibility and records each turn in a BLAKE3-sealed ProgressReceipt (tag 0x33):   
+
+Δ
+P
+t
+=
+Δ
+P
+t
+gap
++
+Δ
+P
+t
+close
++
+Δ
+P
+t
+HV
++
+Δ
+P
+t
+ref
++
+Δ
+P
+t
+bnd
+ΔP 
+t
+​
+ =ΔP 
+t
+gap
+​
+ +ΔP 
+t
+close
+​
+ +ΔP 
+t
+HV
+​
+ +ΔP 
+t
+ref
+​
+ +ΔP 
+t
+bnd
+​
+ 
+Each additive term enforces a strict mathematical anti-gaming bound:
+
+Oscillation-Proof Best-Gap Reduction (
+Δ
+P
+t
+gap
+ΔP 
+t
+gap
+​
+ , total weight 
+W
+gap
+=
+1.00
+W 
+gap
+​
+ =1.00): Let 
+d
+0
+>
+0
+d 
+0
+​
+ >0 be the initial minimum verified bridge distance after Cycle-0 deterministic seeding, and let 
+d
+t
+−
+1
+∗
+=
+min
+⁡
+τ
+<
+t
+min
+⁡
+(
+s
+F
+,
+s
+R
+)
+∈
+E
+cert
+,
+τ
+d
+(
+s
+F
+,
+s
+R
+)
+d 
+t−1
+∗
+​
+ =min 
+τ<t
+​
+ min 
+(s 
+F
+​
+ ,s 
+R
+​
+ )∈E 
+cert,τ
+​
+ 
+​
+ d(s 
+F
+​
+ ,s 
+R
+​
+ ) track the historical infimum across deterministically verified endpoint pairs only:
+
+Δ
+P
+t
+gap
+=
+W
+gap
+⋅
+max
+⁡
+(
+0
+,
+d
+t
+−
+1
+∗
+−
+d
+t
+∗
+)
+d
+0
+ΔP 
+t
+gap
+​
+ =W 
+gap
+​
+ ⋅ 
+d 
+0
+​
+ 
+max(0,d 
+t−1
+∗
+​
+ −d 
+t
+∗
+​
+ )
+​
+ 
+
+Because only improvements strictly below 
+d
+t
+−
+1
+∗
+d 
+t−1
+∗
+​
+  earn credit, 
+∑
+t
+Δ
+P
+t
+gap
+∑ 
+t
+​
+ ΔP 
+t
+gap
+​
+  forms a telescoping sum bounded above by 1.00 across the entire run, and oscillating 
+0.75
+→
+0.90
+→
+0.75
+0.75→0.90→0.75 yields exactly 0.00 credit upon returning to 0.75.   
+
+First Certified End-to-End Closure Milestone (
+Δ
+P
+t
+close
+ΔP 
+t
+close
+​
+ , one-time 
+W
+close
+=
+1.50
+W 
+close
+​
+ =1.50): Awarded strictly once when a concatenated path 
+π
+F
+∘
+π
+R
+π 
+F
+​
+ ∘π 
+R
+​
+  clears all Part 1 physics closures, outward-rounded tolerance bounds, full Process-DAG verification, 32-point parity, and all eight epistemic gates (
+Φ
+lock
+…
+Φ
+nontrivial
+Φ 
+lock
+​
+ …Φ 
+nontrivial
+​
+ ).   
+
+Verified Pareto Hypervolume Improvement (
+Δ
+P
+t
+HV
+ΔP 
+t
+HV
+​
+ , weight 
+W
+HV
+=
+2.00
+W 
+HV
+​
+ =2.00): Once closed solutions exist, 
+HV
+(
+P
+t
+,
+r
+lock
+)
+HV(P 
+t
+​
+ ,r 
+lock
+​
+ ) computes dominated hypervolume over normalized objectives anchored to an immutable INIT_LOCK reference point 
+r
+lock
+r 
+lock
+​
+ :
+  
+
+Δ
+P
+t
+HV
+=
+W
+HV
+⋅
+max
+⁡
+(
+0
+,
+HV
+(
+P
+t
+,
+r
+lock
+)
+−
+HV
+(
+P
+t
+−
+1
+,
+r
+lock
+)
+)
+ΔP 
+t
+HV
+​
+ =W 
+HV
+​
+ ⋅max(0,HV(P 
+t
+​
+ ,r 
+lock
+​
+ )−HV(P 
+t−1
+​
+ ,r 
+lock
+​
+ ))
+Diminishing-Return, Globally Capped Certified Refutation Credit (
+Δ
+P
+t
+ref
+ΔP 
+t
+ref
+​
+ , 
+W
+ref
+,
+0
+=
+0.08
+W 
+ref,0
+​
+ =0.08, 
+ρ
+ref
+=
+0.72
+ρ 
+ref
+​
+ =0.72, 
+C
+ref,max
+=
+0.45
+C 
+ref,max
+​
+ =0.45): Informative physical falsifications earn credit strictly when: (a) Part 1 emits a valid RefutationCertificate, (b) its canonical MEP passes 
+Φ
+novel
+Φ 
+novel
+​
+  and Rung-0 non-duplication, and (c) it prunes positive open-space fraction 
+v
+pruned
+∈
+(
+0
+,
+1
+]
+v 
+pruned
+​
+ ∈(0,1] in family 
+f
+f (at refutation rank 
+k
+f
+k 
+f
+​
+ ):
+
+Δ
+P
+t
+ref
+=
+min
+⁡
+(
+C
+ref,max
+−
+P
+t
+−
+1
+ref,cum
+,
+W
+ref
+,
+0
+⋅
+ρ
+ref
+k
+f
+−
+1
+⋅
+v
+pruned
+)
+ΔP 
+t
+ref
+​
+ =min(C 
+ref,max
+​
+ −P 
+t−1
+ref,cum
+​
+ ,W 
+ref,0
+​
+ ⋅ρ 
+ref
+k 
+f
+​
+ −1
+​
+ ⋅ 
+v 
+pruned
+​
+ 
+
+​
+ )
+
+Within one family, infinite distinct refutations converge geometrically to 
+0.08
+/
+(
+1
+−
+0.72
+)
+=
+0.2857
+0.08/(1−0.72)=0.2857; across all families combined, the hard global ceiling caps lifetime refutation credit at 0.45—less than half of 
+W
+gap
+=
+1.00
+W 
+gap
+​
+ =1.00 and less than one-third of 
+W
+close
+=
+1.50
+W 
+close
+​
+ =1.50.   
+
+Certified Boundary-Bracketing Credit (
+Δ
+P
+t
+bnd
+ΔP 
+t
+bnd
+​
+ , 
+W
+bnd
+=
+0.12
+W 
+bnd
+​
+ =0.12, global cap 0.25): Credits VERIFIED_BOUNDARY_DISCOVERY probes by domain compression bits 
+log
+⁡
+2
+(
+vol
+old
+/
+vol
+new
+)
+log 
+2
+​
+ (vol 
+old
+​
+ /vol 
+new
+​
+ ) strictly on INIT_LOCK-active parameters.   
+
+Hard Zero-Credit Invariants: Unverified Stage A prose, Pass-3 schema/unit micro-repairs, Rung-0 pre-filter duplicate hits, rescaled variants caught by 
+Φ
+novel
+Φ 
+novel
+​
+ , and INCONCLUSIVE_UNVERIFIED numerical escalations unconditionally return 
+Δ
+P
+t
+=
+0.0
+ΔP 
+t
+​
+ =0.0.   
+
+
+5.2 6-Mode Adaptive Meta-Controller & Hierarchical Stall Detection
+The Layer 4 MetaController (control/meta_controller.py) governs transitions across six deterministic operating modes while preserving total_fsm.py's lexicographic Lyapunov execution ceiling (b_pass, b_repair, b_exec) <= (2, 2, 2) inside every cycle:   
+
+Mode	Entry Condition / Trigger	Primary Scheduled Actions	Exit / Escalation Threshold
+SEED_BIDIRECTIONAL	Cycle 0 startup (strictly zero-LLM first)	Execute Reverse Engine A/B + commercial substrate forward seeds + F2A initial matching + Stage-1A physical bound gate	Global bound refuted → TERMINATE (DEFINITIVE_INFEASIBILITY_CERTIFIED); exact match → verify; else → BRIDGE_PROBE
+BRIDGE_PROBE	Default active mode whenever 
+∃
+(
+s
+F
+,
+s
+R
+)
+∃(s 
+F
+​
+ ,s 
+R
+​
+ ) with 
+0
+<
+d
+≤
+0.55
+0<d≤0.55	Targeted 1–2 step LocalProbeProposal bridges ranked by PUCT-EIG	Near-feasible closure with 1 constraint/tolerance breach → LOCAL_REPAIR; active pair fails 3 probes or 
+∑
+3
+Δ
+P
+t
+<
+0.02
+→
+∑ 
+3
+​
+ ΔP 
+t
+​
+ <0.02→ DIVERSITY_PIVOT; exact closure certified → LOCAL_REPAIR (if Pareto mode) or TERMINATE
+LOCAL_REPAIR	Near-feasible closed/almost-closed branch (≤1 violation or tolerance margin <0) OR Pareto hypervolume refinement	
+Parameter tuning, layer-thickness centering, tighter-tolerance operator swap, NSGA-II / local sensitivity sweeps
+
+Repair certified & single-solution goal met → TERMINATE; Pareto relative 
+Δ
+HV
+<
+0.5
+%
+ΔHV<0.5% over 4 consecutive cycles → TERMINATE (PARETO_CONVERGED_CERTIFIED); 4 consecutive repair failures → DIVERSITY_PIVOT
+DIVERSITY_PIVOT	Local branch plateau, 2 consecutive Rung-0 duplicate interceptions (amnesia/collapse), or family pruned	Forced Epoch Rollover (Block B rebuilt); double QD novelty weight (
+β
+qd
+=
+0.50
+β 
+qd
+​
+ =0.50); jump to highest-EIG under-sampled CVT-MAP-Elites cell	New bridgeable pair (
+d
+≤
+0.55
+d≤0.55) discovered in orthogonal family → BRIDGE_PROBE; ≥2 distinct families pruned by structural walls or open frontier depleted → EXHAUSTION_PROOF
+EXHAUSTION_PROOF	≥2 orthogonal families pruned by SUBSPACE_EXCLUDED, OR Tier-3 stall trigger, OR Protected Closing Reserve reached	Zero-LLM global MILP/Z3/variational-bound infeasibility sweep (INFEASIBILITY_PROOF) over remaining open families	Universal unsat/bound certificate obtained → TERMINATE (DEFINITIVE_INFEASIBILITY_CERTIFIED); all finite families checked without global bound → TERMINATE (FRONTIER_EXHAUSTED_CERTIFIED); feasible loophole uncovered → BRIDGE_PROBE
+TERMINATE	Any formal exit criterion or budget/circuit-breaker trigger	Seal DESIGN_DOSSIER.md (BLAKE3 0x16), reconcile SQLite billing ledger, emit unsealed TECH_SPEC.md, checkpoint dual-frontier WAL state	Absorbing terminal state in total_fsm.py
+  
+To separate recoverable local dead ends from genuine search-space exhaustion, Metafax-Arch replaces a flat stall counter with a Three-Tier Hierarchical Stall Detector. Tier 1 (Local Pair / Branch Exhaustion) triggers when a specific BridgeEdge accumulates probe_attempts >= 3 with 
+Δ
+d
+=
+0
+Δd=0; it marks the edge EXHAUSTED and backtracks immediately to the next PUCT-EIG action without halting the run. Tier 2 (Family / LLM Mode Collapse) triggers upon 2 consecutive Rung-0 duplicate interceptions or 5 consecutive intra-family cycles yielding 
+∑
+Δ
+P
+t
+<
+0.02
+∑ΔP 
+t
+​
+ <0.02; it invokes DIVERSITY_PIVOT, forces an Epoch Rollover, and injects an explicit structural exclusion directive into Block C. Tier 3 (Global Epistemic Exhaustion) triggers only when all three hold: zero net progress (
+∑
+Δ
+P
+t
+<
+0.01
+∑ΔP 
+t
+​
+ <0.01) across a rolling 8-cycle window spanning ≥2 distinct modes (BRIDGE_PROBE and DIVERSITY_PIVOT), no unprobed bridgeable pair remaining with 
+d
+≤
+τ
+bridge
+d≤τ 
+bridge
+​
+ , and completion of EXHAUSTION_PROOF—emitting FRONTIER_EXHAUSTED_CERTIFIED or STALLED_CIRCUIT_BREAKER cleanly.
+
+Before every Stage A + Stage B LLM invocation, BudgetGovernor reserves worst-case input + max-output USD cost (assuming uncached/write rates upfront and reconciling actual provider cached_tokens or prompt_cache_hit_tokens afterward in the hash-chained SQLite ledger). Mirroring biofax-agent, 12.5% of budget_cap_usd is ring-fenced as a Protected Closing Reserve: once exploratory spend crosses 87.5% of the cap, speculative pivots halt and remaining funds dedicate exclusively to closing the single smallest-
+d
+min
+⁡
+d 
+min
+​
+  bridge, executing zero-LLM EXHAUSTION_PROOF certification, or finalizing dossier artifacts.   
+
+5.3 Exact Termination Semantics & Crash-Resumable Persistence
+Every run exits into one of six machine-checkable absorbing verdicts aligned 1-to-1 with artifax-agent and biofax-agent exit codes:   
+
+Terminal Verdict	Exit Code	Machine-Checkable Exit Criterion
+GOAL_ACHIEVED_CERTIFIED	0	Single-objective mode: ≥1 end-to-end path 
+π
+F
+∘
+π
+R
+π 
+F
+​
+ ∘π 
+R
+​
+  clears Part 1 physics closure, outward-rounded tolerance box (
+margin
+wc
+≥
+0
+margin 
+wc
+​
+ ≥0), full Process-DAG, 32-point parity, and all 8 epistemic gates (
+Φ
+lock
+…
+Φ
+nontrivial
+Φ 
+lock
+​
+ …Φ 
+nontrivial
+​
+ ).
+PARETO_CONVERGED_CERTIFIED	0	
+Multi-objective mode: ≥3 non-dominated certified solutions AND relative hypervolume gain 
+(
+HV
+t
+−
+HV
+t
+−
+4
+)
+/
+max
+⁡
+(
+ϵ
+,
+HV
+t
+−
+4
+)
+<
+0.005
+(HV 
+t
+​
+ −HV 
+t−4
+​
+ )/max(ϵ,HV 
+t−4
+​
+ )<0.005 over 4 consecutive refinement cycles (LSSC/OCD-HV criterion) OR NSGA-II convergence certified.
+
+DEFINITIVE_INFEASIBILITY_CERTIFIED	2	Frozen oracle emits a BLAKE3-sealed GLOBAL_IRREDUCIBLE certificate (PhysicalBoundViolation, universal MILP/Z3 UNSAT core, or exhaustive proof over all allow-listed materials/operators) bound solely to INIT_LOCK.
+FRONTIER_EXHAUSTED_CERTIFIED	0	Every seeded architecture family in the finite catalog has been deterministically partitioned into either certified Pareto elites or formally pruned SUBSPACE_EXCLUDED walls with open frontier 
+F
+F
+∪
+F
+R
+=
+∅
+F 
+F
+​
+ ∪F 
+R
+​
+ =∅.
+BUDGET_EXHAUSTED_CHECKPOINTED	3	Next worst-case LLM pre-reservation would exceed budget_cap_usd (after Protected Closing Reserve runs zero-LLM checks). Full SQLite WAL dual-frontier state (dual_frontier_nodes, bridge_edges, mome_cvt_cells, refutation_ledger, epoch_state, billing_hash_chain) commits atomically for bit-exact resumption at Cycle 
+t
++
+1
+t+1.
+STALLED_CIRCUIT_BREAKER	4	
+Tier-3 Global Epistemic Exhaustion reached with open search space still non-empty and no global impossibility proof obtained (FATAL_INTEGRITY_HALT = 6 and FATAL_TOOLCHAIN_HALT = 7 remain reserved for checksum/subprocess faults).
+
+  
+Part 6: Offline Controlled Benchmark Protocol (Proving Bidirectional Probing Beats Linear CEGIS in /tmp)
+Before creating the full metafax-agent repository, a coding agent must run a controlled head-to-head ablation inside /tmp/metafax_pretest_<timestamp>/ cloning artifax-agent and biofax-agent read-only. The benchmark runs in two phases: Phase 1 (Zero-LLM Deterministic Scripted-Policy Harness) at $0.00 over 200 seeds—modeling baseline unguided repair blind spots calibrated to the 64.5% blind-spot literature versus structured IIS localization—followed by Phase 2 (Low-Budget Live LLM Verification) capped strictly at ≤$1.50 total across 3 live trials per task on a real reasoning + fast model pair under BudgetGovernor.   
+
+6.1 Head-to-Head Ablation Suite (4 Representative Option-B Metamaterial Tasks)
+Both arms evaluate against the exact same frozen Part 1 vertical-slice oracle (MaterialProcessState, 1D complex-interval TMM, Hashin–Shtrikman / Gibson–Ashby bounds, and Process-DAG compatibility verifier with MILP/Z3 IIS extraction). Baseline (A): Linear Forward-Only CEGIS expands forward from substrates, appends raw error traces, and regenerates complete recipes upon failure. Treatment (B): Bidirectional MitM + FrontierGapWitness Probing runs Reverse Engines A/B, F2A matching, FrontierGapWitness transduction, LocalProbeProposal scoping, Rung-0 pre-filtering, MOME CVT-MAP-Elites, and `Block A |
+
+| Block B |
+| Block C` (
+k
+=
+5
+k=5).
+
+Task 1 — Multi-Layer Optical Bragg Stack with Thermal-Budget Order Trap: INIT_LOCK demands normal-incidence reflectance 
+R
+(
+λ
+)
+≥
+0.95
+R(λ)≥0.95 across 1,450–1,650 nm under ±3 nm per-layer thickness tolerance, integrated with a 500 nm protective optical polymer layer (
+n
+p
+=
+1.50
+n 
+p
+​
+ =1.50, 
+T
+ceil
+=
+450
+ K
+T 
+ceil
+​
+ =450 K) on fused silica (
+n
+s
+=
+1.45
+n 
+s
+​
+ =1.45). Ground-truth TMM verification confirms that a 5-pair quarter-wave 
+TiO
+2
+TiO 
+2
+​
+  (
+n
+H
+=
+2.30
+,
+d
+H
+=
+168.48
+ nm
+n 
+H
+​
+ =2.30,d 
+H
+​
+ =168.48 nm) / 
+SiO
+2
+SiO 
+2
+​
+  (
+n
+L
+=
+1.45
+,
+d
+L
+=
+267.24
+ nm
+n 
+L
+​
+ =1.45,d 
+L
+​
+ =267.24 nm) stack attains nominal 
+R
+min
+⁡
+=
+0.9620
+R 
+min
+​
+ =0.9620 (
+R
+1550
+=
+0.9729
+R 
+1550
+​
+ =0.9729) and worst-case 
+R
+=
+0.9581
+≥
+0.95
+R=0.9581≥0.95 across ±3 nm perturbations. Because default PECVD_TIO2_620K violates the polymer's 450 K ceiling when applied downstream, Linear CEGIS stalls modifying layer thicknesses at depth 4–6, whereas Bidirectional MitM emits THERMAL_CEILING_GAP (
+d
+=
+0.1169
+d=0.1169, 
+Δ
+T
+=
+170
+ K
+ΔT=170 K) at Cycle 0 and closes via 70 °C (343 K) PEALD_TIO2_343K or INVERT_PROCESS_ORDER (depositing the dielectric stack before polymer capping).   
+
+Task 2 — Acoustic/Mechanical Architected Lattice with Dual Resolution & Overhang Bridge Gap: INIT_LOCK specifies a micro-architected cellular lattice with relative density 
+ρ
+ˉ
+≤
+0.15
+ρ
+ˉ
+​
+ ≤0.15, effective stiffness 
+E
+∗
+≥
+0.080
+E
+s
+E 
+∗
+ ≥0.080E 
+s
+​
+  (stretch-dominated regime), minimum strut/wall dimension 8.0 ± 0.5 µm, and 62° internal strut inclination. The default forward additive tool (DLP_ACRYLATE) is capped at 
+d
+min
+⁡
+=
+50
+ µm
+d 
+min
+​
+ =50 µm and 45° self-supporting overhang, generating a multi-axis distance 
+d
+(
+s
+F
+,
+s
+R
+)
+=
+0.2503
+d(s 
+F
+​
+ ,s 
+R
+​
+ )=0.2503 (feature_res = 0.0983, overhang_ar = 0.0531, thickness_box = 0.0989). Bidirectional MitM factors the mismatch into two local hops: upgrading lithography to two-photon grayscale lithography (2GL_POSS, 1 µm resolution) plus a conformal low-T ALD stiffening shell (ALD_AL2O3) or pivoting to a self-supporting TPMS gyroid.   
+
+Task 3 — Ill-Posed Target-Property Inverse Task Requiring Manifold Pivot: INIT_LOCK supplies a pure Target Property Box naming no architecture, admitting three distinct physics families at nominal midpoints: Family 1 fails ToleranceCollapseWitness (high-
+Q
+Q sensitivity), Family 2 fails ChemicalIncompatibilityWitness (HF sacrificial release attacks Al metallization), and only Family 3 certifies end-to-end. Linear CEGIS fixates on tuning Family 1 for 12–18+ cycles, whereas Reverse Engine B seeds all three orthogonal families at Cycle 0 ($0.00), prunes Families 1 and 2 into SUBSPACE_EXCLUDED, and pivots via CVT-MAP-Elites to certify Family 3 in 3–5 cycles.   
+
+Task 4 — Provably Infeasible Isotropic Mechanical Stiffness Bound (Hashin–Shtrikman Wall): INIT_LOCK requests an isotropic void–solid porous lattice from fused-silica/ceramic solid phase (
+E
+s
+=
+70.0
+ GPa
+E 
+s
+​
+ =70.0 GPa, 
+ν
+s
+=
+0.22
+⟹
+K
+1
+=
+41.67
+ GPa
+,
+G
+1
+=
+28.69
+ GPa
+ν 
+s
+​
+ =0.22⟹K 
+1
+​
+ =41.67 GPa,G 
+1
+​
+ =28.69 GPa) at solid volume fraction 
+ρ
+ˉ
+=
+0.20
+ρ
+ˉ
+​
+ =0.20 with isotropic effective modulus 
+E
+∗
+≥
+9.321
+ GPa
+E 
+∗
+ ≥9.321 GPa. Exact two-phase Hashin–Shtrikman upper bounds establish 
+K
+HS
++
+=
+4.453
+ GPa
+K 
+HS
++
+​
+ =4.453 GPa, 
+G
+HS
++
+=
+3.212
+ GPa
+G 
+HS
++
+​
+ =3.212 GPa, and 
+E
+HS
++
+=
+7.768
+ GPa
+E 
+HS
++
+​
+ =7.768 GPa (
+0.1110
+E
+s
+0.1110E 
+s
+​
+ )—putting the target 20% above the universal variational limit. Linear CEGIS burns 12–20+ cycles before stalling with 0% formal infeasibility proof, while Reverse Engine B's Stage-1A analytical bound gate emits PhysicalBoundViolation (DEFINITIVE_INFEASIBILITY_CERTIFIED, exit code 2) at Cycle 0–1.   
+
+6.2 Pre-Test Model Projections & Quantitative GO / REFINE / NO-GO Viability Thresholds
+A 200-trial Monte Carlo simulation of the 4-task suite—parameterized by realistic CEGIS repair probabilities, dead-end repetition rates, and Q4 2026 cloud/DeepSeek token pricing—defines the projected performance separation that the live /tmp harness must reproduce empirically.   
+
+
+To earn a "GO" verdict inside /tmp before initializing the full metafax-agent repository, Treatment (B) must clear all six empirical gates across both Phase 1 (scripted deterministic harness) and Phase 2 (live 3-run LLM trials):
+
+Viability Metric	Target "GO" Threshold (All Required)	"REFINE" Band (Tune Before Build)	"NO-GO" Trigger (Abort / Re-Scope)
+1. Cycles to First Certified Closure (Tasks 1–3)	≥2.5× reduction in median cycles vs. Linear CEGIS (and 100% solve rate on Tasks 1–3)	1.5–2.4× speedup OR 1/3 tasks drops below 100% solve rate	<1.5× speedup (bidirectional overhead uncompensated)
+2. Early Infeasibility Certification (Task 4)	Certified DEFINITIVE_INFEASIBILITY_CERTIFIED (exit code 2) in ≤1 cycle at $0.00 LLM spend	Certified in 2–3 cycles with minor LLM spend	Fails to emit formal certificate or burns >5 cycles
+3. Wasted Verifier Calls on Repeated Dead Ends	≤0.5 mean wasted calls/run (Rung-0 pre-filter intercepts ≥95% of repeated/rescaled proposals)	0.6–1.5 wasted calls/run (canonical MEP matcher too narrow)	>1.5 wasted calls/run (repetition/amnesia unresolved)
+4. KV-Cache Prefix Hit Ratio (Live Phase-2 Runs)	
+≥75% measured Stage A cached-input hit ratio (via provider cache_read_input_tokens / prompt_cache_hit_tokens) on ≥8-cycle runs
+
+60–74% hit ratio (audit serialization/breakpoint leaks)	<60% hit ratio (prefix instability breaking cache)
+5. Gap-Closure Monotonicity & Zero-Gaming Audit	100% of runs obey 
+∑
+t
+Δ
+P
+t
+gap
+≤
+1.00
+∑ 
+t
+​
+ ΔP 
+t
+gap
+​
+ ≤1.00, 
+∑
+t
+Δ
+P
+t
+ref
+≤
+0.45
+∑ 
+t
+​
+ ΔP 
+t
+ref
+​
+ ≤0.45, and 0.00 credit on injected syntax/duplicate/oscillation traps	Any minor edge-case drift	Any trap earns positive 
+Δ
+P
+t
+ΔP 
+t
+​
+  or bypasses Duhem–Quine quarantine
+6. USD Cost per Certified Solution (Live Phase-2)	≥3.0× lower total USD spend (Stage A + Stage B reconciled via BudgetGovernor) than Linear CEGIS across Tasks 1–4	1.8–2.9× cost reduction	<1.8× cost reduction or any BudgetGovernor cap overrun
+  
+6.3 Execution Sequence for the /tmp Pre-Test Coding Agent
+Workspace Isolation: Clone artifax-agent and biofax-agent read-only into /tmp/metafax_pretest_<timestamp>/refs/; create /tmp/metafax_pretest_<timestamp>/prototype/ enforcing a CI-checked acyclic import DAG and zero byte modifications to FROZEN_CORE.lock.
+
+Vertical-Slice Oracle Assembly: Implement MaterialProcessState, the 1D complex-interval TMM evaluator (with ±
+Δ
+d
+Δd tolerance corners), the exact Hashin–Shtrikman / Gibson–Ashby bound checker, and the minimal Process-DAG compatibility verifier emitting ThermalBudgetConflictIIS, FeatureEnvelopeViolation, ChemicalIncompatibilityWitness, PhysicalBoundViolation, and ToleranceCollapseWitness.
+
+Dual-Frontier & Context Engine Wiring: Implement bidirectional_frontier.py (F2A + PUCT-EIG + MOME CVT-MAP-Elites), feedback_transducer.py (FrontierGapWitness + LocalProbeProposal + Rung-0 MEP pre-filter), context_compiler.py (`Block A |
+
+| Block B |
+| Block C, $k = 5$), and progress_functional.py($\Delta\mathcal{P}_t$). 4. **Phase-1 Deterministic & Anti-Gaming Run ($0.00):** Execute 200 seeded ablation trials across Tasks 1–4 alongside adversarial unit tests injecting synthetic gap oscillation, duplicate renaming, Pass-3 syntax errors, andINCONCLUSIVE_UNVERIFIEDinterval wrapping; confirm 100% pass across Metrics 1, 2, 3, and 5. 5. **Phase-2 Live LLM Verification (≤$1.50 Hard Cap):** Execute 3 live runs per task on Baseline (A) versus Treatment (B) underBudgetGovernor, audit real provider KV-cache telemetry (cache_read_input_tokens/prompt_cache_hit_tokens), and write a single machine-audited PRETEST_VERDICT.json (GO/REFINE/NO-GO`) gating full repository initialization.
+
+
