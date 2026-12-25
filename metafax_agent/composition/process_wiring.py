@@ -57,11 +57,14 @@ def require_compatible(a: Quantity, b: Quantity) -> tuple[float, float]:
 def substrate_state(ir: MetaIR, packs: DataPacks) -> MaterialProcessState:
     mat = material_id(ir.substrate)
     cls = packs.surface_class.get(mat, mat)
+    present = [mat, *(material_id(x.material) for x in reversed(ir.layers) if x.role == "EXISTING")]
+    top = packs.surface_class.get(present[-1], present[-1])
     return MaterialProcessState(
-        physics_domain=ir.physics_domain, morphology_class=ir.morphology_class, layer_or_phase_stack=(mat,),
-        top_surface_class=cls, accepted_base_classes=frozenset({cls}), t_ceiling_k=packs.t_ceiling(mat),
+        physics_domain=ir.physics_domain, morphology_class=ir.morphology_class, layer_or_phase_stack=tuple(present),
+        top_surface_class=top, accepted_base_classes=frozenset({cls}),
+        t_ceiling_k=min(packs.t_ceiling(m) for m in present),
         d_min_feature_nm=1.0, overhang_angle_deg=0.0, aspect_ratio_limit=1.0,
-        chemical_immunity_mask=frozenset(e for e, mats in packs.etch_attacks.items() if mat not in mats),
+        chemical_immunity_mask=frozenset(e for e, mats in packs.etch_attacks.items() if not mats & set(present)),
         thickness_or_pitch_nm=IntervalF64(lo=0.0, hi=0.0),
     )
 

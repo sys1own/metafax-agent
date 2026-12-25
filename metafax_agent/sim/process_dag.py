@@ -59,6 +59,9 @@ class ProcessReport:
 def find_conflicts(ir: MetaIR, packs: DataPacks) -> list[Conflict]:
     """Walk the ordered process; every step is checked against what already exists on the wafer."""
     present: list[tuple[str, str, str]] = [("substrate", material_id(ir.substrate), "EXISTING")]
+    for i, lay in reversed(list(enumerate(ir.layers))):
+        if lay.role == "EXISTING":
+            present.append((f"existing_{i}", material_id(lay.material), "EXISTING"))
     out: list[Conflict] = []
     for step in ir.process:
         op = packs.operator(step.operator_id)

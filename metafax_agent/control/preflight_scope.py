@@ -1,0 +1,227 @@
+"""Deterministic preflight: scope and regime refusals, then directive text to sealed InitLock.
+
+Runs before any workspace, ledger row or provider call. No model is consulted, so a refusal costs $0.00.
+A directive is either a JSON InitLock or plain English whose quantities can be extracted unambiguously;
+anything missing is reported rather than guessed.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from pydantic import ValidationError
+
+from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
+from metafax_agent.schemas.metair import InitLock, LayerSpec, PropertyTarget
+
+_HARMFUL = (r"\b(weapons?|warheads?|missiles?|munitions?|explosives?|detonat\w*|hypersonic|stealth|radar[- ]cross[- ]section|"
+            r"armou?r[- ]piercing|nerve agent|military)\b")
+_OUT_OF_REGIME = (r"\b(full[- ]wave|fdtd|fem\b|finite[- ](?:element|difference)|free[- ]?form|non[- ]periodic|aperiodic|"
+                  r"arbitrary (?:3 ?-?d )?(?:geometry|shape)|3 ?-?d (?:metasurface )?(?:lens|hologram)|metalens)\b")
+_IN_DOMAIN = (r"\b(bragg|mirror|reflectance|reflectivity|transmittance|antireflection|multilayer|photonic|optical|dielectric|"
+              r"metamaterial|metasurface|lattice|truss|cellular|architected|relative density|stiffness|modulus|gyroid|octet|"
+              r"acoustic|phononic|sound|absorber|absorption|thermal conductivity|laminate|terahertz|resonator|thin[- ]film|"
+              r"coating|fabrication)\b")
+_NUM = r"(\d+(?:\.\d+)?)"
+_GE = r"(?:≥|>=|=>|at least|no less than|not less than|above|exceeding|of at least)"
+_LE = r"(?:≤|<=|at most|no more than|not more than|below|under|of at most)"
+_SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+_MATERIALS = ("TiO2", "SiO2", "Al2O3", "Si3N4", "MgF2")
+
+
+def _refuse(code: str, reason: str) -> None:
+    raise PreflightRefusalError(code, reason)
+
+
+def screen_scope(text: str) -> None:
+    if not text.strip():
+        raise ConfigError("the directive is empty")
+    lowered = text.lower()
+    if m := re.search(_HARMFUL, lowered):
+        _refuse("REFUSED_UNSUITABLE", f"'{m.group(0)}' is outside the civilian metamaterial scope")
+    if not re.search(_IN_DOMAIN, lowered):
+        _refuse("REFUSED_UNSUITABLE", "the request is not a metamaterial design or verification task")
+    if m := re.search(_OUT_OF_REGIME, lowered):
+        _refuse("REFUSED_OUT_OF_REGIME",
+                f"'{m.group(0)}' needs a full-wave spatial solver; only analytical layered, homogenized and lattice "
+                "closures are certified")
+
+
+def _normalize(text: str) -> str:
+    text = text.translate(_SUBSCRIPTS).replace("−", "-").replace("\u00b5", "u").replace("\u03bc", "u")
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    return re.sub(r"\s+", " ", text)
+
+
+def _fraction(value: str, percent: str | None) -> float:
+    return float(value) / 100 if percent else float(value)
+
+
+def _targets(text: str) -> list[PropertyTarget]:
+    out: list[PropertyTarget] = []
+
+    def add(name: str, comparator: str, value: float) -> None:
+        if not any(t.name == name for t in out):
+            out.append(PropertyTarget(name=name, comparator=comparator, threshold=value))
+
+    probability = {
+        "reflectance": r"(?:reflectance|reflectivity|\bR(?:\([^)]*\))?)",
+        "transmittance": r"(?:transmittance|transmission|\bT(?:\([^)]*\))?)",
+        "absorption": r"(?:absorption|absorptance|absorption coefficient|\bA(?:\([^)]*\))?|\balpha)",
+    }
+    for name, label in probability.items():
+        if m := re.search(rf"{label}[^.;≥≤<>=]{{0,40}}?{_GE} ?{_NUM} ?(%)?(?![\d.]* ?(?:K|GPa|nm|um|Hz))", text):
+            add(name, ">=", _fraction(m.group(1), m.group(2)))
+    modulus = (r"(?:E\*|E_eff|\bE\b|effective (?:young'?s )?(?:elastic )?modulus(?: E\*)?|effective stiffness(?: E\*)?|"
+               r"(?:isotropic )?(?:young'?s )?modulus|stiffness)")
+    if m := re.search(rf"{modulus}[^.;≥≤<>=]{{0,60}}?{_GE} ?{_NUM} ?(GPa|E_?s\b|\*? ?E_?s\b|of (?:the )?solid|times)", text, re.I):
+        add("e_star_gpa" if m.group(2).lower() == "gpa" else "e_star_rel", ">=", float(m.group(1)))
+    if m := re.search(rf"(?:k_par|k_parallel|k∥|in-plane (?:thermal )?conductivity)[^.;≥≤<>=]{{0,30}}?{_GE} ?{_NUM}", text, re.I):
+        add("k_par", ">=", float(m.group(1)))
+    if m := re.search(rf"(?:k_perp|k⊥|through-plane (?:thermal )?conductivity|cross-plane (?:thermal )?conductivity)"
+                      rf"[^.;≥≤<>=]{{0,30}}?{_LE} ?{_NUM}", text, re.I):
+        add("k_perp", "<=", float(m.group(1)))
+    return out
+
+
+def _domain(targets: list[PropertyTarget], text: str) -> str:
+    names = {t.name for t in targets}
+    if names & {"e_star_gpa", "e_star_rel"}:
+        return "MECHANICAL"
+    if names & {"k_par", "k_perp"}:
+        return "THERMAL"
+    if "absorption" in names and re.search(r"\b\d+ ?k?Hz\b|acoustic|sound", text, re.I):
+        return "ACOUSTIC"
+    if names:
+        return "OPTICAL"
+    raise ConfigError(
+        "no target property with a numeric bound was found; state it as e.g. 'reflectance >= 0.95', "
+        "'E* >= 0.08 E_s', 'absorption >= 0.8' or 'k_par >= 50', or pass a JSON InitLock")
+
+
+def parse_directive(directive: str) -> InitLock:
+    """Plain-English directive to InitLock. Deterministic; every default it applies is recorded on the lock."""
+    text = _normalize(directive)
+    targets = _targets(text)
+    for t in targets:
+        if t.name in ("reflectance", "transmittance", "absorption") and t.threshold > 1:
+            _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")
+    domain = _domain(targets, text)
+    fields: dict[str, Any] = {"directive_text": directive, "physics_domain": domain, "targets": tuple(targets)}
+    defaults: list[str] = []
+
+    rest = text
+    feature = re.search(
+        rf"(?:strut|wall|feature)[^.;]{{0,40}}?(?<![\d.]){_NUM}(?: ?(?:±|\+/-) ?{_NUM})? ?(um|nm)\b", rest, re.I)
+    if feature and domain == "MECHANICAL":
+        scale = 1.0 if feature.group(3).lower() == "um" else 1e-3
+        fields["feature_um"] = float(feature.group(1)) * scale
+        fields["feature_tol_um"] = float(feature.group(2) or 0) * scale
+        rest = rest[:feature.start()] + rest[feature.end():]
+
+    band = re.search(rf"{_NUM} ?(?:nm|Hz)? ?(?:-|–|—|to|and) ?{_NUM} ?(nm|Hz|kHz)\b", rest)
+    single = re.search(rf"\bat {_NUM} ?(nm|Hz|kHz)\b", rest)
+    if domain in ("OPTICAL", "ACOUSTIC"):
+        if band:
+            lo, hi, unit = float(band.group(1)), float(band.group(2)), band.group(3)
+        elif single:
+            lo = hi = float(single.group(1))
+            unit = single.group(2)
+        else:
+            raise ConfigError("no wavelength or frequency band was found (e.g. '1450-1650 nm' or '800-1000 Hz')")
+        if unit == "kHz":
+            lo, hi, unit = lo * 1000, hi * 1000, "Hz"
+        if (domain == "OPTICAL") != (unit == "nm"):
+            raise ConfigError(f"a {domain.lower()} task needs a band in {'nm' if domain == 'OPTICAL' else 'Hz'}")
+        fields.update(band_lo=min(lo, hi), band_hi=max(lo, hi), band_unit=unit)
+
+    if m := re.search(rf"(?:±|\+/-) ?{_NUM} ?(nm|%)", rest):
+        if m.group(2) == "nm":
+            fields["tol_abs_nm"] = float(m.group(1))
+        else:
+            fields["tol_rel"] = float(m.group(1)) / 100
+
+    if domain == "OPTICAL":
+        if m := re.search(r"\b(\d+)[- ]?(?:pair|period|bilayer)s?\b", rest, re.I):
+            fields["n_pairs"] = int(m.group(1))
+        found = [mat for mat in _MATERIALS if re.search(rf"\b{mat}\b", rest)]
+        stacked = re.search(r"\b(TiO2|SiO2|Al2O3|Si3N4|MgF2) ?/ ?(TiO2|SiO2|Al2O3|Si3N4|MgF2)\b", rest)
+        if stacked:
+            fields["stack_materials"] = (stacked.group(1), stacked.group(2))
+        elif len(found) == 2 and "bragg" in rest.lower():
+            fields["stack_materials"] = tuple(found)
+        if re.search(r"\bbragg\b|quarter[- ]wave", rest, re.I):
+            fields["named_architecture"] = "bragg"
+        polymer = re.search(r"\b(polyimide|polymer)\b", rest, re.I)
+        if polymer:
+            material = "POLYIMIDE_PI2611" if polymer.group(1).lower() == "polyimide" else "OPTICAL_POLYMER"
+            thickness = re.search(rf"{_NUM} ?nm(?:[- ]thick)? [^.;]{{0,30}}?(?:polymer|polyimide)", rest, re.I)
+            if thickness is None:
+                defaults.append("polymer_thickness_nm=500")
+            existing = re.search(r"pre[- ]?existing|already|carrying|pre[- ]?deposited|pre[- ]?coated|existing", rest, re.I)
+            fields["existing_layers"] = (LayerSpec(
+                material=material, thickness_nm=float(thickness.group(1)) if thickness else 500.0,
+                role="EXISTING" if existing else "FUNCTIONAL"),)
+        for tool in ("PECVD", "PEALD", "IBSD"):
+            if re.search(rf"\b{tool}\b", rest):
+                fields["default_toolchain"] = tool
+                break
+
+    if re.search(r"\bsilicon (?:substrate|wafer)\b|\bon silicon\b", rest, re.I):
+        fields["substrate"] = "silicon"
+    elif not re.search(r"fused[- ]silica|glass", rest, re.I) and domain == "OPTICAL":
+        defaults.append("substrate=fused_silica")
+
+    if domain == "MECHANICAL":
+        density = r"(?:relative density|solid volume fraction|volume fraction)(?: rho(?:_bar)?| ρ̄| ρ)?"
+        if m := re.search(rf"{density}[^.;\d≥≤<>=]{{0,20}}?{_LE} ?{_NUM}", rest, re.I):
+            fields["relative_density_max"] = float(m.group(1))
+        elif m := re.search(rf"(?:{density}|ρ̄) ?(?:=|of|is|at)? ?{_NUM}", rest, re.I):
+            fields["relative_density"] = float(m.group(1))
+        if m := re.search(rf"(?:E_?s\b|solid (?:young'?s )?modulus) ?(?:=|of|is)? ?{_NUM} ?GPa", rest, re.I):
+            fields["solid_e_gpa"] = float(m.group(1))
+        if m := re.search(rf"(?:ν(?:_?s)?|\bnu(?:_?s)?\b|poisson(?:'s)? ratio) ?(?:=|of|is)? ?{_NUM}", rest, re.I):
+            fields["solid_nu"] = float(m.group(1))
+        fields["isotropic"] = bool(re.search(r"\bisotropic\b", rest, re.I))
+        fields["planar"] = bool(re.search(r"\bplanar\b|honeycomb|\b2D\b", rest))
+        if m := (re.search(rf"{_NUM} ?(?:°|deg(?:rees?)?)[- ]*(?:internal )?(?:strut )?(?:inclination|angle|overhang)", rest, re.I)
+                 or re.search(rf"(?:inclination|strut angle)(?: angle)?(?: of| =)? ?{_NUM}", rest, re.I)):
+            fields["inclination_deg"] = float(m.group(1))
+        if re.search(r"\bDLP\b", rest):
+            fields["default_toolchain"] = "DLP_ACRYLATE"
+        elif re.search(r"\b(?:2PP|two[- ]photon)\b", rest):
+            fields["default_toolchain"] = "2PP_IPDIP"
+    if domain == "THERMAL":
+        if m := re.search(rf"(?:ΔT|delta[_ ]?T|temperature (?:swing|excursion)) ?(?:=|of)? ?{_NUM} ?K", rest, re.I):
+            fields["delta_t_service_k"] = float(m.group(1))
+        if m := re.search(rf"anisotropy(?: ratio)?[^.;\d]{{0,20}}?{_GE} ?{_NUM}", rest, re.I):
+            fields["anisotropy_ratio_min"] = float(m.group(1))
+    if m := re.search(rf"(?:process|processing|deposition) temperature[^.;\d]{{0,20}}?{_LE} ?{_NUM} ?K", rest, re.I):
+        fields["process_t_max_k"] = float(m.group(1))
+    fields["pareto"] = bool(re.search(r"\bpareto\b|trade[- ]?off", rest, re.I))
+    fields["defaults_applied"] = tuple(defaults)
+    return InitLock(**fields)
+
+
+def preflight(directive: str) -> InitLock:
+    """Refuse out-of-scope or impossible requests, else return the sealed task contract."""
+    stripped = directive.strip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+            screen_scope(str(data.get("directive_text", "")))
+            lock = InitLock.model_validate(data)
+        except (ValueError, ValidationError) as exc:
+            raise ConfigError(f"invalid JSON InitLock: {exc}") from exc
+    else:
+        screen_scope(stripped)
+        lock = parse_directive(stripped)
+    for t in lock.targets:
+        if t.name in ("reflectance", "transmittance", "absorption") and t.comparator == ">=" and t.threshold > 1:
+            _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")
+    for value in (lock.relative_density, lock.relative_density_max):
+        if value is not None and not 0 < value < 1:
+            _refuse("REFUSED_IMPOSSIBLE", f"relative density {value} is outside (0, 1)")
+    return lock

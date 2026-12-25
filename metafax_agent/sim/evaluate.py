@@ -79,6 +79,15 @@ def architecture_digest(ir: MetaIR) -> str:
     return seal_jcs(SealTag.METAIR, payload)[:24]
 
 
+def tolerance_mep(ir: MetaIR, target: PropertyTarget, offsets_nm: list[float], at: float) -> dict[str, str | float]:
+    """The failing perturbation itself: any design it still breaks (inside its own box) is refuted too."""
+    return {
+        "kind": "tolerance", "architecture": architecture_digest(ir), "property": target.name,
+        "threshold": target.threshold, "materials": ",".join(x.material for x in ir.layers),
+        "offsets_nm": ",".join(f"{o:.6f}" for o in offsets_nm), "at": at,
+    }
+
+
 def _bound_violation(ir: MetaIR, name: str, bound: float, requested: float, unit: str, brief: str, **details: float):
     return PhysicalBoundViolation(
         family_id=ir.family_id, causal_scope="SUBSPACE_EXCLUDED", minimal_conflict_ids=(name,),
@@ -87,7 +96,7 @@ def _bound_violation(ir: MetaIR, name: str, bound: float, requested: float, unit
     )
 
 
-def _layer_tolerances(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[float]:
+def layer_tolerances(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[float]:
     tool: dict[int, tuple[float, float]] = {}
     for step in ir.process:
         if step.layer_index is not None:
@@ -115,10 +124,17 @@ def optical_stack(ir: MetaIR, lock: InitLock, packs: DataPacks, wavelength_nm: f
             cos = -cos
         return n * cos, cos
 
+    released = {
+        s.target for s in ir.process if s.operator_id in packs.operators and packs.operators[s.operator_id].etchants
+    }
     layers = []
-    for lay, h in zip(ir.layers, _layer_tolerances(ir, lock, packs)):
-        eta, cos = medium(lay.material)
-        n = packs.nk(material_id(lay.material), wavelength_nm)
+    for i, (lay, h) in enumerate(zip(ir.layers, layer_tolerances(ir, lock, packs))):
+        if lay.role == "SACRIFICIAL" and f"layer_{i}" in released:  # optically an air gap after release
+            cos = (1 - (inc + 0j) ** 2) ** 0.5
+            eta, n = cos, 1.0 + 0j
+        else:
+            eta, cos = medium(lay.material)
+            n = packs.nk(material_id(lay.material), wavelength_nm)
         layers.append(tmm.Layer(eta=eta, k=2 * math.pi * n * cos, d=lay.thickness_nm, h=h))
     return tmm.Stack(eta0=n0 * math.cos(theta), eta_s=medium(ir.substrate)[0], layers=tuple(layers))
 
@@ -201,15 +217,14 @@ def _optical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
                 family_id=ir.family_id, causal_scope="SUBSPACE_EXCLUDED", minimal_conflict_ids=(target.name,),
                 property_name=target.name, threshold=target.threshold, counterexample_value=worst.ce_value,
                 at_wavelength=1 / worst.ce_nu, counterexample_offsets=offsets, causal_brief=brief,
-                mep={"kind": "tolerance", "architecture": architecture_digest(ir), "property": target.name,
-                     "threshold": target.threshold})
+                mep=tolerance_mep(ir, target, list(worst.ce_offsets), 1 / worst.ce_nu))
     status = "REFUTED" if "REFUTED" in statuses else "INCONCLUSIVE" if "INCONCLUSIVE" in statuses else "CERTIFIED"
     return PhysicsReport(status, tuple(results), certificate, sens_out, tuple(flags), tuple(stacks))
 
 
 def acoustic_stack(ir: MetaIR, lock: InitLock, packs: DataPacks, freq_hz: float) -> tmm.Stack:
     layers = []
-    for lay, h in zip(ir.layers, _layer_tolerances(ir, lock, packs)):
+    for lay, h in zip(ir.layers, layer_tolerances(ir, lock, packs)):
         if lay.material == "AIR":
             eta, k = 1 / (hom.RHO_AIR * hom.C_AIR), 2 * math.pi * freq_hz / hom.C_AIR
         else:
@@ -269,8 +284,7 @@ def _acoustic(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
                 property_name=target.name, threshold=target.threshold, counterexample_value=worst.ce_value,
                 at_wavelength=freqs[idx], counterexample_offsets={},
                 causal_brief=f"absorption is {worst.ce_value:.3f} at {freqs[idx]:.0f} Hz; required {target.comparator} {target.threshold:g}.",
-                mep={"kind": "tolerance", "architecture": architecture_digest(ir), "property": target.name,
-                     "threshold": target.threshold})
+                mep=tolerance_mep(ir, target, list(worst.ce_offsets), 1 / worst.ce_nu))
     status = "REFUTED" if "REFUTED" in statuses else "INCONCLUSIVE" if "INCONCLUSIVE" in statuses else "CERTIFIED"
     return PhysicsReport(status, tuple(results), certificate, sens, ("FREQUENCY_GRID_SAMPLED",), tuple(stacks))
 
