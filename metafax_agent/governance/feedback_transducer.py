@@ -211,6 +211,8 @@ def validate_proposal(raw: Any, targets: dict[str, str], lock: InitLock, packs: 
     if not isinstance(raw, dict):
         raise SchemaFriction("the proposal must be one JSON object")
     data = {k: v for k, v in raw.items() if v not in (None, [], {}, "")}
+    if isinstance(data.get("falsifiable_prediction"), str):  # free prose, never read by a verifier
+        data["falsifiable_prediction"] = data["falsifiable_prediction"][:240]
     try:
         proposal = LocalProbeProposal.model_validate(data)
     except ValidationError as exc:

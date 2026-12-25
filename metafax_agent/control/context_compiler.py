@@ -97,7 +97,7 @@ def render_stage_b_prefix(lock: InitLock, packs: DataPacks) -> str:
         'TEST_VALIDITY_BOUNDARY", "new_operator_ids": [str] (<=2), "material_substitutions": {old: new} (<=1), '
         '"parameter_deltas": {name: additive_number} (<=3), "order_swap_pair": [operator_id, operator_id], '
         '"expected_gap_axis_closed": "THERMAL_CEILING_GAP|FEATURE_RESOLUTION_GAP|MATERIAL_INTERFACE_GAP|'
-        'EFFECTIVE_PROPERTY_GAP|TOLERANCE_MARGIN_GAP|REGIME_VALIDITY_GAP", "falsifiable_prediction": str<=240, '
+        'EFFECTIVE_PROPERTY_GAP|TOLERANCE_MARGIN_GAP|REGIME_VALIDITY_GAP", "falsifiable_prediction": one sentence of at most 200 characters, '
         '"assumptions_invoked": [str]}',
         "Use only identifiers from these allow-lists. Return the JSON object only.",
         "operators: " + ", ".join(sorted(packs.operators)),
