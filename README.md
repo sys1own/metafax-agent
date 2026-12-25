@@ -37,6 +37,8 @@ Out-of-scope requests are refused by a deterministic preflight before any worksp
 
 **Sealed data-pack coverage.** The bundled data packs currently seal reference families for four domains: Optical / Photonic (4 families: 1st- and 3rd-order Bragg, air-gap Al mirror, antireflection), Mechanical Lattice (3 families: pyramidal, gyroid TPMS, octet truss), Acoustic / Phononic (2 families: labyrinthine channel and gyroid porous absorbers), and Thermal (1 family: Copper/PDMS laminate). Passive RF / THz has no sealed reference data pack yet and is shown as disabled in the workspace until sealed RF/THz dispersion and process packs are added.
 
+**Named materials.** A material named in a directive is built into the design or the run is refused before anything is spent. A thermal laminate takes two named solids that a sealed process can deposit, or neither. An acoustic absorber can be restricted to the printed gyroid or printed labyrinth; melamine and polyurethane foams have sealed acoustic records but no reference family or process, so they are refused. Substrates, backing plates and surrounding structure are not read as design materials. Materials are recognised from a fixed word list, so check the materials in the sealed contract of the dossier.
+
 **Conditional feasibility.** A certified verdict means that the design satisfies the stated targets under the analytical closures named in its dossier, the stated tolerance box, and a list of empirical priors (material constants, process temperatures, minimum feature sizes, etch selectivity) that you approved. It does not cover adhesion, deposition kinetics, residual stress, roughness or any full-wave effect. The bundled data packs are curated prototype values, not measurements of your tools.
 
 ---

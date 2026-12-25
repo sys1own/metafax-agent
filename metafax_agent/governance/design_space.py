@@ -99,9 +99,27 @@ def lattice_operator(template: dict[str, Any], lock: InitLock, packs: DataPacks)
     return options[0]
 
 
+def bind_family(family: dict[str, Any], lock: InitLock) -> dict[str, Any] | None:
+    """The reference family built from the lock's laminate or absorber materials; None when it cannot be."""
+    t, named = family["template"], lock.stack_materials
+    if not named or t["kind"] not in ("laminate", "acoustic"):
+        return family
+    if t["kind"] == "acoustic":  # the absorber record is the geometry, so another family cannot stand in
+        return family if named == (t["material"],) else None
+    if len(named) != 2:
+        return None
+    if list(named) == t["materials"]:
+        return family
+    return {**family, "label": f"{named[0]}/{named[1]} anisotropic thermal laminate", "materials": sorted(named),
+            "template": {**t, "materials": list(named)}}
+
+
 def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> MetaIR:
     """Concrete design for one reference family under this lock."""
-    t = family["template"]
+    bound = bind_family(family, lock)
+    if bound is None:
+        raise SchemaFriction(f"{family['family_id']} cannot be built from {'/'.join(lock.stack_materials)}")
+    family, t = bound, bound["template"]
     kind = t["kind"]
     lam = center_wavelength(lock)
     tool = lock.default_toolchain or t.get("toolchain")

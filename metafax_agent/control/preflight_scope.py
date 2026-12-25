@@ -19,8 +19,9 @@ from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
 from metafax_agent.schemas.metair import InitLock, LayerSpec, PropertyTarget
 from metafax_agent.sim.lattice_materials import unbuildable_reason
+from metafax_agent.sim.stack_materials import unbuildable_stack_reason
 
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 """Recorded with every run. Audit re-reads a directive with the version that sealed it."""
 
 _HARMFUL = (r"\b(weapons?|warheads?|missiles?|munitions?|explosives?|detonat\w*|hypersonic|stealth|radar[- ]cross[- ]section|"
@@ -247,6 +248,11 @@ def parse_directive(directive: str, parser_version: int = PARSER_VERSION) -> Ini
     domain = _domain(targets, text)
     fields: dict[str, Any] = {"directive_text": directive, "physics_domain": domain, "targets": tuple(targets)}
     defaults: list[str] = []
+    if parser_version >= 3:  # read before anything can ask for clarification, which the planner pays a model for
+        if domain == "THERMAL":
+            fields["stack_materials"] = language.laminate_materials(text)
+        elif domain == "ACOUSTIC":
+            fields["stack_materials"] = language.absorber_material(text)
 
     rest = text
     feature = re.search(
@@ -376,8 +382,8 @@ def _read_lattice(text: str, fields: dict[str, Any]) -> None:
 
 
 def require_buildable(lock: InitLock, packs: DataPacks) -> None:
-    """Refuse a lattice solid no sealed process can print, unless the target is already provably impossible."""
-    reason = unbuildable_reason(lock, packs)
+    """Refuse a named material no sealed process can build, unless the target is already provably impossible."""
+    reason = unbuildable_reason(lock, packs) or unbuildable_stack_reason(lock, packs)
     if reason and prove_physical_infeasibility(lock, packs) is None:
         _refuse("REFUSED_UNSUPPORTED_MATERIAL", reason)
 
