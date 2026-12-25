@@ -80,6 +80,8 @@ OPERATORS: dict[str, dict] = {
     "ALD_AL2O3_343K": _op("DEPOSITION", "Al2O3", 343, thickness_tol_nm=0.3, conformal=True),
     "SPUTTER_AL": _op("DEPOSITION", "Al", 320, thickness_tol_nm=5.0),
     "SPUTTER_SI": _op("DEPOSITION", "Si", 500, thickness_tol_nm=3.0),
+    "SPUTTER_CU": _op("DEPOSITION", "COPPER", 320, thickness_tol_nm=50.0),
+    "SPIN_COAT_PDMS": _op("COATING", "PDMS", 353, thickness_tol_rel=0.02),
     "EPI_POLYSI_1323K": _op("DEPOSITION", "Si", 1323, thickness_tol_nm=10.0),
     "ANNEAL_STRESS_RELIEF_1323K": _op("ANNEAL", None, 1323),
     "ANNEAL_POSS_923K": _op("ANNEAL", None, 923),

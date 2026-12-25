@@ -80,6 +80,8 @@ class MetaIR(Frozen):
     """Ordered from the incident side down to the substrate."""
     lattice: LatticeSpec | None = None
     laminate: ThermalLaminateSpec | None = None
+    cell_period_mm: float | None = None
+    """Lateral unit-cell period of a resonator or porous array (quasi-static regime guard)."""
     process: tuple[ProcessStep, ...]
     declared_assumptions: tuple[str, ...] = ()
 
@@ -112,6 +114,10 @@ class InitLock(Frozen):
     stack_materials: tuple[str, ...] = ()
     solid_material: str | None = None
     isotropic: bool = False
+    planar: bool = False
+    solid_e_gpa: float | None = None
+    solid_nu: float | None = None
+    delta_t_service_k: float | None = None
     relative_density_max: float | None = None
     relative_density: float | None = None
     feature_um: float | None = None

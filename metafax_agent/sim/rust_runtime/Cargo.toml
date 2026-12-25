@@ -1,0 +1,16 @@
+[package]
+name = "metafax_sim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Pure-std analytical metamaterial kernel: affine/Taylor Redheffer S-matrix, closures, NSGA-II"
+
+[lib]
+name = "metafax_sim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "metafax_sim_cli"
+path = "src/bin/metafax_sim_cli.rs"
+
+[dependencies]
