@@ -124,9 +124,11 @@ class ScriptedProvider:
             return {**base, "edit_operation": "INVERT_PROCESS_ORDER",
                     "order_swap_pair": list(lever.allow_listed_candidates)}
         if lever.lever_kind == "UNIT_CELL_REPARAMETERIZE":
-            name = lever.allow_listed_candidates[0]
-            delta = float(re.search(r"about ([+-][\d.]+)", lever.quantitative_requirement).group(1))
-            return {**base, "edit_operation": "TUNE_UNIT_CELL_PARAMS", "parameter_deltas": {name: delta}}
+            text, number = lever.quantitative_requirement, r"([+-][\d.]+(?:e[+-]?\d+)?)"
+            moves = re.findall(rf"(\w+) (?:by about|by) {number}", text)  # one parameter step, or several at once
+            moves += re.findall(rf"(\w+) to \S+ \(delta {number}\)", text)  # a solved lattice target
+            return {**base, "edit_operation": "TUNE_UNIT_CELL_PARAMS",
+                    "parameter_deltas": {name: float(delta) for name, delta in moves}}
         chosen: dict[str, str] = {}
         for oid in lever.allow_listed_candidates:
             op = self.packs.operators[oid]

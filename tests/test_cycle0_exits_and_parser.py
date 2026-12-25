@@ -25,6 +25,7 @@ SILICA = (
     "buckling limits. The lattice must be fabricable with a minimum strut feature size of 50 micrometers under a 500 K "
     "thermal process ceiling. Report the forward-reverse gap closure and the governing homogenization or buckling margin."
 )
+SILICA_HOT = SILICA.replace("500 K", "950 K")  # warm enough for the glass anneal
 WIDE_BAND = "Design a broadband sound absorber with absorption >= 0.90 across 500-2000 Hz."
 CLOSURE_EXCLUDED = (
     "Design a silica lattice with relative density 0.20, 45 degrees strut inclination, solid modulus 70 GPa and "
@@ -134,17 +135,17 @@ def test_a_workspace_sealed_by_the_old_parser_still_audits(tmp_path, monkeypatch
 
 # ------------------------------------------------------------------------------ material binding and repair levers
 def test_a_silica_lock_never_builds_polymer_and_certifies_on_a_silica_process(packs):
-    _, families = seeds(SILICA, packs)
+    _, families = seeds(SILICA_HOT, packs)
     assert {ir.lattice.material for ir, *_ in families.values()} == {"POSS_SILICA"}
     ir, ev, _, _ = families["FAM-MECH-01"]
-    assert ev.certified and [s.operator_id for s in ir.process] == ["2GL_POSS"]
+    assert ev.certified and [s.operator_id for s in ir.process] == ["2GL_POSS", "ANNEAL_POSS_923K"]
     # stiffness is independent of angle for these two at a locked density: a sound exclusion
     for family in ("FAM-MECH-02", "FAM-MECH-03"):
         assert not families[family][3]
 
 
 def test_the_locked_solid_cannot_be_swapped_for_a_polymer(packs):
-    lock, families = seeds(SILICA, packs)
+    lock, families = seeds(SILICA_HOT, packs)
     with pytest.raises(SchemaFriction):
         feedback.apply_proposal(families["FAM-MECH-01"][0], feedback._probe(
             "SUBSTITUTE_OPERATOR", new_operator_ids=("2PP_IPDIP",)), lock, packs)
@@ -163,18 +164,59 @@ def test_repairable_lattice_branch_stays_open_and_advances_to_a_probe(tmp_path, 
     assert outcome.verdict == "GOAL_ACHIEVED_CERTIFIED" and outcome.record["cycles"] >= 1
 
 
-def test_a_move_the_coarse_steps_miss_keeps_the_family_open(packs):
+def test_a_move_the_coarse_steps_miss_keeps_the_family_open(tmp_path, packs):
     """Stiffness needs a steeper strut than the start and yield forbids going much further."""
-    _, families = seeds("A silica lattice with relative density 0.2, solid modulus 70 GPa and E* >= 12.5 GPa", packs)
+    directive = "A silica lattice with relative density 0.2, solid modulus 70 GPa and E* >= 12.5 GPa"
+    _, families = seeds(directive, packs)
     _, ev, levers, survives = families["FAM-MECH-01"]
     assert not ev.certified and survives
     assert any("strut_angle_deg" in lever.allow_listed_candidates for lever in levers)
+    outcome = pipeline(directive, tmp_path / "ws")
+    assert (outcome.verdict, outcome.record["cycles"]) == ("GOAL_ACHIEVED_CERTIFIED", 1)
 
 
 def test_the_approval_ledger_names_the_solid_the_certificate_rests_on(tmp_path):
-    ledger = " ".join(pipeline(SILICA, tmp_path / "ws", approve=False).record["assumptions"])
+    ledger = " ".join(pipeline(SILICA_HOT, tmp_path / "ws", approve=False).record["assumptions"])
     assert "lattice solid POSS_SILICA" in ledger and "ANNEAL_POSS_923K" in ledger
     assert "ACRYLATE" not in ledger
+
+
+# ------------------------------------------------------------------------------ the POSS glass anneal
+def test_the_reported_directive_is_proven_infeasible_below_the_anneal_temperature(tmp_path):
+    outcome = pipeline(SILICA, tmp_path / "ws", approve=False)
+    assert (outcome.verdict, outcome.exit_code, outcome.record["cycles"]) == ("DEFINITIVE_INFEASIBILITY_CERTIFIED", 2, 0)
+    cert = outcome.record["certificates"][0]
+    assert (cert["bound_name"], cert["bound_value"], cert["requested_value"]) == ("PROCESS_WINDOW_THERMAL_FLOOR", 923, 500)
+    assert "ANNEAL_POSS_923K" in outcome.record["diagnosis"]["summary"]
+    audit_workspace(tmp_path / "ws")
+
+
+def test_a_warm_enough_silica_lattice_certifies_with_the_anneal(tmp_path):
+    outcome = pipeline(SILICA_HOT, tmp_path / "ws")
+    assert outcome.verdict == "GOAL_ACHIEVED_CERTIFIED"
+    assert [s["operator_id"] for s in outcome.record["certified"]["ir"]["process"]] == ["2GL_POSS", "ANNEAL_POSS_923K"]
+    audit_workspace(tmp_path / "ws")
+
+
+def test_the_anneal_follows_its_printing_step_through_edits(packs):
+    lock, families = seeds(TASK2, packs)
+    start = families["FAM-MECH-01"][0]
+
+    def edit(ir, operator):
+        return feedback.apply_proposal(ir, feedback._probe("SUBSTITUTE_OPERATOR", new_operator_ids=(operator,)), lock, packs)
+
+    silica = edit(start, "2GL_POSS")
+    assert [s.operator_id for s in silica.process] == ["2GL_POSS", "ANNEAL_POSS_923K"]
+    assert [s.operator_id for s in edit(silica, "2PP_IPDIP").process] == ["2PP_IPDIP"]
+    with pytest.raises(SchemaFriction):
+        feedback.apply_proposal(silica, feedback._probe(
+            "INVERT_PROCESS_ORDER", order_swap_pair=("2GL_POSS", "ANNEAL_POSS_923K")), lock, packs)
+
+
+def test_a_cool_ceiling_steers_an_unrestricted_lattice_away_from_the_anneal(tmp_path):
+    outcome = pipeline(TASK2 + " Keep the process temperature below 500 K.", tmp_path / "ws")
+    assert outcome.verdict == "GOAL_ACHIEVED_CERTIFIED"
+    assert [s["operator_id"] for s in outcome.record["certified"]["ir"]["process"]] == ["2PP_IPDIP"]
 
 
 # ------------------------------------------------------------------------------ pause and exhaustion
