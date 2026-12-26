@@ -45,7 +45,7 @@ _CEILINGS = (
     rf"{_PROCESS} temperatures?[^.;\d]{{0,30}}?{_NUM} ?K\b",
     rf"(?<!service )(?<!operating )(?:{_PROCESS}|thermal|temperature)(?: temperature| thermal)? {_LIMIT}"
     rf"(?: {_AT_MOST})? ?{_NUM} ?K\b",
-    rf"{_NUM} ?K (?:thermal |temperature |{_PROCESS} ){{0,2}}(?:{_PROCESS} |thermal )(?:temperature )?{_LIMIT}\b",
+    rf"{_NUM} ?K (?:(?:thermal|temperature|{_PROCESS}) ){{0,2}}{_LIMIT}\b",
     rf"(?:processed|fabricated|printed|deposited) (?:at )?{_AT_MOST} ?{_NUM} ?K\b",
 )
 

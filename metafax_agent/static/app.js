@@ -231,21 +231,43 @@
     return false;
   }
 
-  async function makePlan() {
+  function collectedAnswers() {
+    if (!state.plan || !state.plan.answers) return [];
+    return Object.values(state.plan.answers).filter((a) => a && a.answer && a.answer.trim());
+  }
+
+  function updateReplanButton() {
+    const btn = $("plan-replan-btn");
+    const needs = Boolean(state.plan && !state.plan.ready && !state.plan.stale);
+    btn.hidden = !needs;
+    btn.disabled = !needs || !collectedAnswers().length;
+  }
+
+  async function makePlan(options = {}) {
     const directive = validDirective();
     if (!directive) return;
     clearTimeout(state.preflightTimer);
     // a directive the parser cannot read yet may still be planned: only refusals stop here
     const check = await api("POST", "/api/v1/preflight", { directive, fields: fields() });
     if (!check.ok && check.code.startsWith("REFUSED")) { showMessage(`${check.code}: ${check.detail} (${F.formatUsd(0)} spent)`); return; }
+    const answers = options.useAnswers !== false ? collectedAnswers() : [];
+    const prior = state.plan && !state.plan.ready && !state.plan.stale ? state.plan.prior : null;
     cancelPlan();
     showMessage("");
     const button = $("plan-btn");
+    const replan = $("plan-replan-btn");
     button.disabled = true;
+    replan.disabled = true;
     button.textContent = "Planning\u2026";
     const snapshot = JSON.stringify([directive, fields(), $("budget").value]);
     try {
-      const plan = await api("POST", "/api/v1/plan", { directive, fields: fields(), budget_cap_usd: Number($("budget").value) || null });
+      const body = {
+        directive, fields: fields(), budget_cap_usd: Number($("budget").value) || null,
+        parent_id: state.parent ? state.parent.id : null,
+      };
+      if (answers.length) body.clarification_answers = answers;
+      if (prior) body.prior_plan = prior;
+      const plan = await api("POST", "/api/v1/plan", body);
       if (snapshot !== JSON.stringify([$("directive").value.trim(), fields(), $("budget").value])) {
         showMessage("An input changed while planning; the plan was discarded.", "info");
         return;
@@ -254,21 +276,34 @@
     } finally {
       button.disabled = false;
       button.textContent = "Plan with Flash";
+      updateReplanButton();
     }
   }
 
   function renderPlan(plan, directive) {
-    state.plan = { id: plan.plan_id, digest: plan.assumptions_digest, directive, fields: plan.fields, budget: plan.budget_cap_usd, ready: plan.status === "READY", stale: false };
+    const plannedDirective = plan.proposed_directive || directive;
+    const isReady = plan.status === "READY";
+    state.plan = {
+      id: plan.plan_id, digest: plan.assumptions_digest, directive: plannedDirective, fields: plan.fields,
+      budget: plan.budget_cap_usd, ready: isReady, stale: false, answers: {},
+      prior: isReady ? null : { problem: plan.problem, restated_goal: plan.restated_goal, clarifications: plan.clarifications },
+    };
     $("plan-card").hidden = false;
     $("plan-meta").textContent = `${plan.status} \u00B7 ${plan.planner_model} \u00B7 ${F.formatUsd(plan.planner_cost_usd)} \u00B7 nothing has run`;
-    $("plan-goal").textContent = plan.status === "READY" ? plan.restated_goal : plan.problem;
+    $("plan-goal").textContent = isReady ? (plan.restated_goal || "Plan ready for review.") : plan.problem;
+    const showDir = isReady && Boolean(plan.proposed_directive);
+    $("plan-directive-wrap").hidden = !showDir;
+    $("plan-directive").textContent = showDir ? plan.proposed_directive : "";
     const facts = $("plan-fields");
     facts.replaceChildren();
     if (plan.lock) {
       const lock = plan.lock;
+      const targetText = lock.targets.length
+        ? lock.targets.map((t) => `${t.name} ${t.comparator} ${F.formatExact(t.threshold)}`).join("; ")
+        : (lock.anisotropy_ratio_min ? `k_par / k_perp >= ${F.formatExact(lock.anisotropy_ratio_min)}` : "\u2014");
       const rows = [
         ["Domain", lock.physics_domain],
-        ["Targets", lock.targets.map((t) => `${t.name} ${t.comparator} ${F.formatExact(t.threshold)}`).join("; ")],
+        ["Targets", targetText],
         ["Band", lock.band ? `${F.formatExact(lock.band[0])}-${F.formatExact(lock.band[1])} ${lock.band[2]}` : "\u2014"],
         ["Tolerance", lock.tol_abs_nm ? `\u00B1${F.formatExact(lock.tol_abs_nm)} nm` : lock.tol_rel ? `\u00B1${F.formatPercent(lock.tol_rel)}` : "\u2014"],
         ["Thermal ceiling", lock.process_t_max_k ? `${F.formatExact(lock.process_t_max_k)} K` : "from materials"],
@@ -278,40 +313,52 @@
     }
     const chips = $("plan-chips");
     chips.replaceChildren();
-    for (const c of plan.clarifications) {
-      const group = el("div", { class: "clarify" }, el("span", { class: "clarify-q", text: c.question }));
-      for (const option of c.options.length ? c.options : [null]) {
-        const chip = el("button", { type: "button", class: "chip", text: option === null ? "Answer in the directive" : option });
-        chip.addEventListener("click", () => answerClarification(c, option));
+    (plan.clarifications || []).forEach((c, idx) => {
+      const group = el("div", { class: "clarify", "data-idx": String(idx) }, el("span", { class: "clarify-q", text: c.question }));
+      const chipButtons = [];
+      const custom = el("input", {
+        class: "well-input mono clarify-input", type: "text", placeholder: "Custom answer\u2026",
+        "aria-label": `Custom answer for ${c.question}`,
+      });
+      const selectOption = (value, clickedBtn) => {
+        if (!state.plan) return;
+        for (const b of chipButtons) {
+          const active = b === clickedBtn;
+          b.classList.toggle("selected", active);
+          b.setAttribute("aria-pressed", String(active));
+        }
+        if (clickedBtn) custom.value = "";
+        if (value && value.trim()) {
+          state.plan.answers[idx] = { field: c.field || "directive", question: c.question, answer: value.trim() };
+        } else {
+          delete state.plan.answers[idx];
+        }
+        updateReplanButton();
+      };
+      for (const option of (c.options || [])) {
+        const chip = el("button", { type: "button", class: "chip", "aria-pressed": "false", text: option });
+        chipButtons.push(chip);
+        chip.addEventListener("click", () => {
+          const already = chip.classList.contains("selected");
+          selectOption(already ? "" : option, already ? null : chip);
+        });
         group.append(chip);
       }
+      custom.addEventListener("input", () => selectOption(custom.value, null));
+      group.append(custom);
       chips.append(group);
-    }
+    });
     const ledger = $("plan-ledger");
     ledger.replaceChildren(...plan.assumptions_ledger.map((a) => el("li", {}, el("span", { class: "src", text: a.source }), el("span", { text: F.formatText(a.text) }))));
-    if (!plan.assumptions_ledger.length) ledger.replaceChildren(el("li", {}, el("span", { class: "src", text: "NONE" }), el("span", { text: plan.status === "READY" ? "No assumption is needed." : "Answer the questions, then plan again." })));
+    if (!plan.assumptions_ledger.length) ledger.replaceChildren(el("li", {}, el("span", { class: "src", text: "NONE" }), el("span", { text: isReady ? "No assumption is needed." : "Select answers above, then click Apply Answers & Re-plan." })));
     $("plan-count").textContent = String(plan.assumptions_ledger.length);
     $("plan-run-btn").textContent = plan.assumptions_ledger.length ? "Approve Assumptions & Run" : "Run Planned Task";
     $("plan-run-btn").disabled = !state.plan.ready;
     $("plan-run-btn").setAttribute("aria-disabled", String(!state.plan.ready));
     $("plan-apply-btn").disabled = !state.plan.ready;
     $("plan-digest").textContent = plan.assumptions_digest ? `digest ${plan.assumptions_digest.slice(0, 12)}\u2026` : "";
+    updateReplanButton();
     $("plan-card").scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }
-
-  function answerClarification(c, option) {
-    const target = { base_material: "base-material", thermal_ceiling_k: "thermal-ceiling", tolerance_value: "tolerance" }[c.field];
-    if (target && option !== null) {
-      const node = $(target);
-      const value = target === "base-material" ? option : (option.match(/\d+(\.\d+)?/) || [""])[0];
-      node.value = value;
-      if (node.value !== value || !value) node.value = "";
-    } else if (option !== null) {
-      setDirective(`${$("directive").value.trim()} ${option}`);
-    }
-    expandComposer(true);
-    $(target || "directive").focus();
-    composerEdited();
   }
 
   async function submitRun(extra) {
@@ -347,6 +394,7 @@
   async function runPlanned() {
     const plan = state.plan;
     if (!plan || plan.stale || !plan.ready) return;
+    setDirective(plan.directive);
     setFields(plan.fields);
     $("budget").value = String(plan.budget);
     await submitRun({ directive: plan.directive, fields: plan.fields, budget_cap_usd: plan.budget, plan_id: plan.id, assumptions_digest: plan.digest, assumptions_approved: true });
@@ -992,8 +1040,12 @@
     $("plan-btn").addEventListener("click", () => guard(async () => {
       try { await makePlan(); } catch (err) { showMessage(describe(err)); }
     }));
+    $("plan-replan-btn").addEventListener("click", () => guard(async () => {
+      try { await makePlan({ useAnswers: true }); } catch (err) { showMessage(describe(err)); }
+    }));
     $("plan-apply-btn").addEventListener("click", () => {
-      if (!state.plan || state.plan.stale) return;
+      if (!state.plan || state.plan.stale || !state.plan.ready) return;
+      setDirective(state.plan.directive);
       setFields(state.plan.fields);
       $("budget").value = String(state.plan.budget);
       showMessage("Plan applied to the inputs. Nothing has run.", "info");

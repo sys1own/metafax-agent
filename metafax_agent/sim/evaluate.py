@@ -386,9 +386,12 @@ def _mechanical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
         cert = _bound_violation(ir, "DENSITY_CEILING", lock.relative_density_max, lat.relative_density, "1",
                                 "Relative density exceeds the locked ceiling.")
         return PhysicsReport("REFUTED", certificate=cert)
-    rho_lo = lat.relative_density * (1 - max(lat.density_tol_rel, lock.tol_rel))
+    tol_rho = max(lat.density_tol_rel, lock.tol_rel)
+    rho_lo = lat.relative_density * (1 - tol_rho)
+    rho_hi = min(lat.relative_density * (1 + tol_rho), 0.999)
     nom = evaluate_lattice(lat.topology, lat.relative_density, lat.inclination_deg)
     low = evaluate_lattice(lat.topology, rho_lo, lat.inclination_deg)
+    high = evaluate_lattice(lat.topology, rho_hi, lat.inclination_deg)
     if low.slenderness > MAX_SLENDERNESS:
         cert = RegimeValidityWitness(
             family_id=ir.family_id, causal_scope="SUBSPACE_EXCLUDED", minimal_conflict_ids=("slenderness",),
@@ -406,8 +409,8 @@ def _mechanical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
             bound_name = "HASHIN_SHTRIKMAN_UPPER"
         else:
             upper, bound_name = lat.relative_density * scale, "VOIGT_UPPER"
-        worst = low.e_rel * scale
-        ok = worst >= target.threshold if target.comparator == ">=" else nom.e_rel * scale <= target.threshold
+        worst = (low.e_rel if target.comparator == ">=" else high.e_rel) * scale
+        ok = worst >= target.threshold if target.comparator == ">=" else worst <= target.threshold
         if target.comparator == ">=" and target.threshold > upper:
             ok = False
             certificate = certificate or _bound_violation(

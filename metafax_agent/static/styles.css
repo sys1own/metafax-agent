@@ -295,12 +295,17 @@ button:disabled { opacity: 0.45; cursor: default; }
 .kv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 14px; margin: 8px 0; }
 .kv-grid dt { font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
 .kv-grid dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
-.chips { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
-.clarify { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.clarify-q { font-size: 12px; color: var(--muted); margin-right: 2px; }
-.chip { background: var(--bg-well); border: 1px solid rgba(245,158,11,0.4); border-radius: 999px; padding: 3px 10px; font-size: 11.5px; color: var(--text); text-align: left; }
+.plan-directive-wrap { margin: 8px 0; padding: 8px 10px; background: var(--bg-well); border: 1px solid rgba(245,158,11,0.3); border-radius: 8px; }
+.plan-directive { margin: 4px 0 0; font-size: 12px; color: var(--ice); overflow-wrap: anywhere; }
+.chips { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.clarify { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; background: var(--bg-well); border: 1px solid var(--line); border-radius: 8px; }
+.clarify-q { font-size: 12px; color: var(--text); margin-right: 4px; flex: 1 1 100%; }
+.chip { background: var(--bg-card); border: 1px solid rgba(245,158,11,0.42); border-radius: 999px; padding: 4px 11px; font-size: 11.5px; color: var(--text); text-align: left; transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease; }
+.chip:hover { border-color: var(--amber); background: var(--amber-tint); color: var(--ice); }
+.chip.selected { background: var(--amber); border-color: var(--amber); color: #090C13; font-weight: 700; box-shadow: 0 0 0 2px rgba(245,158,11,0.28); }
+.clarify-input { width: 190px; padding: 4px 8px; font-size: 11.5px; }
 .ledger { list-style: none; margin: 6px 0 0; padding: 6px 8px; max-height: 190px; overflow-y: auto; background: var(--bg-well); border: 1px solid var(--line); border-radius: 8px; }
-.ledger li { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 8px; padding: 2px 0; font-size: 12px; }
+.ledger li { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; padding: 2px 0; font-size: 12px; }
 .ledger .src { font: 700 9.5px/1.8 var(--mono); color: var(--amber); }
 .ledger li.pending { color: var(--ice); font-weight: 600; }
 

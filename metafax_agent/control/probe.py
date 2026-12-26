@@ -121,9 +121,10 @@ def _sweep(ir: MetaIR, lock: InitLock, packs: DataPacks) -> dict[str, Any] | Non
     if ir.laminate is not None and len(ir.laminate.materials) == 2:
         ks = [packs.solids[m]["k_wmk"] for m in ir.laminate.materials]
         xs = [i / 50 for i in range(1, 50)]
-        index = 0 if lock.targets[0].name == "k_par" else 1
+        primary = lock.targets[0].name if lock.targets else "k_par"
+        index = 0 if primary == "k_par" else 1
         return {
-            "x_label": f"fraction of {ir.laminate.materials[0]}", "y_label": lock.targets[0].name, "x": xs,
+            "x_label": f"fraction of {ir.laminate.materials[0]}", "y_label": primary, "x": xs,
             "nominal": [hom.laminate_conductivity(ks, [x, 1 - x])[index] for x in xs],
             "lo": [None] * len(xs), "hi": [None] * len(xs),
         }

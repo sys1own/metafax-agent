@@ -102,9 +102,11 @@ class GateOutcome:
 
 
 def _bare_substrate_value(lock: InitLock, packs: DataPacks) -> float:
-    if lock.physics_domain != "OPTICAL" or lock.band_lo is None:
+    if lock.physics_domain != "OPTICAL" or lock.band_lo is None or not lock.targets:
         return 0.0
-    n = packs.nk("FUSED_SILICA", lock.band_lo).real
+    sub = material_id(lock.substrate)
+    mat = sub if sub in packs.optical else "FUSED_SILICA"
+    n = packs.nk(mat, lock.band_lo).real
     r = ((1 - n) / (1 + n)) ** 2
     return r if lock.targets[0].name == "reflectance" else 1 - r
 
@@ -164,25 +166,40 @@ def evaluate_gates(
     certificate_seal: str, parity_delta: float, assumptions_approved: bool, design_signature: str,
     seen_signatures: set[str] | frozenset[str] = frozenset(), pareto_checked: bool = True,
 ) -> GateOutcome:
-    thresholds = [r.threshold for r in physics.results]
-    locked = [t.threshold for t in lock.targets]
+    observed_targets = [(r.name, r.comparator, r.threshold) for r in physics.results]
+    locked_targets = [(t.name, t.comparator, t.threshold) for t in lock.targets]
     activity = layer_activity(ir, lock, packs)
     achieved = physics.results[0].nominal if physics.results else 0.0
-    optical_gain = lock.physics_domain == "OPTICAL" and lock.targets[0].name == "reflectance"
+    baseline = _bare_substrate_value(lock, packs)
+    primary = lock.targets[0] if lock.targets else None
+    optical_gain = lock.physics_domain == "OPTICAL" and primary is not None and primary.name == "reflectance"
+    if optical_gain and primary.comparator == "<=":
+        # For antireflection (R <= threshold), gain over bare substrate is reflectance reduction (1 - R > 1 - R_bare).
+        achieved = 1.0 - achieved
+        baseline = 1.0 - baseline
     h_scale = 1e9 if ir.physics_domain == "ACOUSTIC" else 1.0
     broken = []  # locked requirements the frozen gate has no numeric slot for
     if thickness_excess(ir, lock, packs):
         broken.append(f"total thickness exceeds {lock.total_thickness_max_mm:g} mm")
     if lock.isotropic and ir.lattice is not None and not isotropy_eligible(ir.lattice.topology, lock.planar):
         broken.append(f"{ir.lattice.topology} is not isotropic")
+    tautology = (
+        bool(lock.targets)
+        and lock.anisotropy_ratio_min is None
+        and all(
+            (t.comparator == ">=" and t.threshold <= 0)
+            or (t.name in ("reflectance", "transmittance", "absorption") and t.comparator == "<=" and t.threshold >= 1.0)
+            for t in lock.targets
+        )
+    )
     context = {
-        # Phi_lock: thresholds, band, tolerance box and temperature ceiling are exactly the locked ones
-        "lock_mu_min": 0.0, "ver_mu_min": 0.0 if thresholds == locked and not broken else -1.0,
+        # Phi_lock: thresholds, comparators, band, tolerance box and temperature ceiling are exactly the locked ones
+        "lock_mu_min": 0.0, "ver_mu_min": 0.0 if observed_targets == locked_targets and not broken else -1.0,
         "lock_prod_min": lock.tol_abs_nm,
         "ver_prod_min": min((x.h * h_scale for st, _ in physics.stacks for x in st.layers if x.h > 0), default=lock.tol_abs_nm),
         "lock_feed_max": lock.process_t_max_k or 1e9, "ver_feed_max": process.t_peak_k if lock.process_t_max_k else 1e9,
         "polytope_nonempty": bool(ir.process) and bool(ir.layers or ir.lattice or ir.laminate),
-        "is_tautology": all(t.comparator == ">=" and t.threshold <= 0 for t in lock.targets),
+        "is_tautology": tautology,
         "enforcement_ratio": 0.0 if assumptions_approved else 1.0,
         "pass3_ok": physics.status == "CERTIFIED" and process.status == "FEASIBLE",
         "exact_residual": parity_delta,
@@ -193,7 +210,7 @@ def evaluate_gates(
         "certificate_seal": certificate_seal,
         "cds_digest": design_signature,
         "seen_cds_digests": list(seen_signatures),
-        "native_baseline_product_flux": _bare_substrate_value(lock, packs),
+        "native_baseline_product_flux": baseline,
         "achieved_product_flux": achieved,
         "require_gain_over_baseline": optical_gain,
     }

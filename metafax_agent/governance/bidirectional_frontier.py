@@ -224,7 +224,16 @@ def _domain_entries(lock: InitLock, packs: DataPacks) -> list[dict[str, Any]]:
     names = {t.name for t in lock.targets}
     compatible = {"e_star_gpa": "e_star_rel", "k_perp": "k_par"}
     wanted = names | {compatible.get(n, n) for n in names}
-    return [d for d in packs.dags if d["physics_domain"] == lock.physics_domain and d["property_name"] in wanted]
+    if lock.physics_domain == "THERMAL" and lock.anisotropy_ratio_min is not None:
+        wanted.add("k_par")
+    is_ar = any((t.name == "reflectance" and t.comparator == "<=") or (t.name == "transmittance" and t.comparator == ">=")
+                for t in lock.targets)
+    if lock.physics_domain == "OPTICAL" and is_ar:
+        wanted |= {"transmittance", "reflectance"}
+    entries = [d for d in packs.dags if d["physics_domain"] == lock.physics_domain and d["property_name"] in wanted]
+    if lock.physics_domain == "OPTICAL" and is_ar:
+        entries.sort(key=lambda d: (d["template"]["kind"] != "antireflection", d["family_id"]))
+    return entries
 
 
 def reverse_engine_a(lock: InitLock, packs: DataPacks, k: int = 5) -> list[tuple[dict[str, Any], int, float]]:

@@ -32,8 +32,12 @@ _IN_DOMAIN = (r"\b(bragg|mirror|reflectance|reflectivity|transmittance|antirefle
               r"acoustic|phononic|sound|absorber|absorption|thermal conductivity|laminate|terahertz|resonator|thin[- ]film|"
               r"coating|fabrication)\b")
 _NUM = r"(\d+(?:\.\d+)?)"
-_GE = r"(?:≥|>=|=>|at least|no less than|not less than|above|exceeding|of at least)"
-_LE = r"(?:≤|<=|at most|no more than|not more than|below|under|of at most)"
+_GE = (r"(?:≥|>=|=>|(?<!-)>(?!=)|(?i:at least|no less than|not less than|above|exceeding|greater than|more than|"
+       r"of at least|minimum(?: of)?|min\.?(?: of)?))")
+_LE = (r"(?:≤|<=|=<|(?<!-)<(?!=)|(?i:at most|no more than|not more than|no greater than|below|under|less than|"
+       r"of at most|maximum(?: of)?|max\.?(?: of)?|up to|capped at|not (?:to )?exceed(?:ing)?))")
+_PROB_UNIT_GUARD = r"(?![\d.]* ?(?:K\b|GPa\b|MPa\b|kPa\b|nm\b|um\b|mm\b|cm\b|m\b|Hz\b|kHz\b|MHz\b|GHz\b|W/mK|deg\b|°))"
+_NON_TARGET_NOUN = r"\b(?:thickness|temperature|ceiling|tolerance|density|pitch|period|angle|incidence|pairs?|layers?)\b"
 _SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 _MATERIALS = ("TiO2", "SiO2", "Al2O3", "Si3N4", "MgF2")
 _KNOWN_MATERIAL_ALIASES = frozenset({
@@ -76,12 +80,13 @@ _GENERIC_MATERIAL_WORDS = frozenset({
     "between", "above", "below", "through", "per", "pair", "pairs", "period", "periods", "step", "steps",
     "reflectance", "reflectivity", "transmittance", "transmission", "absorption", "absorptance", "conductivity",
     "modulus", "stiffness", "density", "tolerance", "temperature", "ceiling", "band", "wavelength", "frequency",
+    "k_par", "k_perp", "k_parallel",
 })
 _UNIT_SLASH_PAIRS = frozenset({
     ("w", "mk"), ("w", "m"), ("nm", "s"), ("um", "s"), ("a", "lambda"), ("rf", "thz"),
     ("te", "tm"), ("s", "p"), ("high", "low"), ("void", "solid"), ("solid", "void"),
     ("optical", "photonic"), ("acoustic", "phononic"), ("in-plane", "through-plane"),
-    ("yes", "no"), ("and", "or"), ("plus", "minus"),
+    ("yes", "no"), ("and", "or"), ("plus", "minus"), ("k_par", "k_perp"), ("k_parallel", "k_perp"),
 })
 _STACK_PAIR_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_-]{1,24})\s*/\s*([A-Za-z][A-Za-z0-9_-]{1,24})\b")
 _EXPLICIT_MAT_RE = re.compile(
@@ -177,61 +182,114 @@ def _fraction(value: str, percent: str | None) -> float:
     return float(value) / 100 if percent else float(value)
 
 
-def _targets(text: str, v2: bool = True) -> list[PropertyTarget]:
+def _anisotropy_ratio(text: str) -> tuple[float, tuple[int, int]] | None:
+    """Extract conductivity / anisotropy ratio lower bound such as 'k_par / k_perp >= 50'."""
+    patterns = (
+        rf"(?:k_par|k_parallel|k∥) ?/ ?(?:k_perp|k⊥)[^.;≥≤<>=]{{0,20}}?{_GE} ?{_NUM}",
+        rf"(?:anisotropy|conductivity) ratio[^.;≥≤<>=]{{0,30}}?{_GE} ?{_NUM}",
+        rf"anisotropy[^.;\d≥≤<>=]{{0,20}}?{_GE} ?{_NUM}",
+    )
+    for pattern in patterns:
+        if m := re.search(pattern, text, re.I):
+            return float(m.group(1)), (m.start(1), m.end(1))
+    return None
+
+
+def _targets(text: str, v2: bool = True, used_spans: list[tuple[int, int]] | None = None) -> list[PropertyTarget]:
     out: list[PropertyTarget] = []
-    used_spans: list[tuple[int, int]] = []
+    used: list[tuple[int, int]] = list(used_spans or [])
+
+    def overlaps(span: tuple[int, int] | None) -> bool:
+        return span is not None and any(a < span[1] and span[0] < b for a, b in used)
 
     def add(name: str, comparator: str, value: float, span: tuple[int, int] | None = None) -> None:
-        if span is not None and any(a < span[1] and span[0] < b for a, b in used_spans):
+        if overlaps(span):
             return
-        if not any(t.name == name for t in out):
+        if not any(t.name == name and t.comparator == comparator for t in out):
             out.append(PropertyTarget(name=name, comparator=comparator, threshold=value))
             if span is not None:
-                used_spans.append(span)
+                used.append(span)
 
     probability = {
-        "reflectance": r"(?:reflectance|reflectivity|\bR(?:\([^)]*\))?(?!\w))",
-        "transmittance": r"(?:transmittance|transmission|\bT(?:\([^)]*\))?(?!\w))",
-        "absorption": r"(?:absorption|absorptance|absorption coefficient|\bA(?:\([^)]*\))?(?!\w)|\balpha\b)",
+        "reflectance": r"(?:(?i:reflectance|reflectivity)|\bR(?:\([^)]*\))?(?!\w))",
+        "transmittance": r"(?:(?i:transmittance|transmission)|\bT(?:\([^)]*\))?(?!\w))",
+        "absorption": r"(?:(?i:absorption|absorptance|absorption coefficient)|\bA(?:\([^)]*\))?(?!\w)|(?i:\balpha\b))",
     }
-    if v2:  # a bare R, T or A is a symbol only when its comparator follows it: "A truss lattice" is an article
-        bare = r"(?:\([^)]*\))?(?!\w)(?= ?(?:≥|>=|=>|at least|of at least))"
+    if v2:  # a bare R, T or A is a symbol only when a comparator or numeric bound follows it: "A truss lattice" is an article
+        sym_cmp = r"(?:≥|>=|=>|(?<!-)>(?!=)|≤|<=|=<|(?<!-)<(?!=))"
+        word_cmp = (r"(?i:at least|no less than|not less than|above|exceeding|greater than|more than|of at least|"
+                    r"minimum(?: of)?|min\.?(?: of)?|at most|no more than|not more than|no greater than|below|under|"
+                    r"less than|of at most|maximum(?: of)?|max\.?(?: of)?|up to|capped at|not (?:to )?exceed(?:ing)?|"
+                    r"between|from) ?\d")
+        bare = rf"(?:\([^)]*\))?(?!\w)(?= ?(?:{sym_cmp}|(?i:in|within) ?\[ ?\d|{word_cmp}))"
         probability = {
-            "reflectance": rf"(?:reflectance|reflectivity|\bR{bare})",
-            "transmittance": rf"(?:transmittance|transmission|\bT{bare})",
-            "absorption": rf"(?:absorption|absorptance|absorption coefficient|\bA{bare}|\balpha\b)",
+            "reflectance": rf"(?:(?i:reflectance|reflectivity)|\bR{bare})",
+            "transmittance": rf"(?:(?i:transmittance|transmission)|\bT{bare})",
+            "absorption": rf"(?:(?i:absorption|absorptance|absorption coefficient)|\bA{bare}|(?i:\balpha\b))",
         }
+    range_patterns = (
+        rf"(?:in|within) ?\[ ?{_NUM} ?(%)? ?, ?{_NUM} ?(%)? ?\]{_PROB_UNIT_GUARD}",
+        rf"between ?{_NUM} ?(%)? ?and ?{_NUM} ?(%)?{_PROB_UNIT_GUARD}",
+        rf"(?:from )?{_NUM} ?(%)? ?to ?{_NUM} ?(%)?{_PROB_UNIT_GUARD}",
+    )
     for name, label in probability.items():
-        for m in re.finditer(rf"{label}[^.;≥≤<>=]{{0,40}}?{_GE} ?{_NUM} ?(%)?(?![\d.]* ?(?:K|GPa|nm|um|Hz))", text):
-            span = (m.start(1), m.end(1))
-            if not any(a < span[1] and span[0] < b for a, b in used_spans):
-                add(name, ">=", _fraction(m.group(1), m.group(2)), span)
+        # Interval/range bounds first (e.g. 'reflectance in [0.0, 0.02]', 'reflectance between 0.01 and 0.05')
+        for rpat in range_patterns:
+            for m in re.finditer(rf"{label}(?P<gap>[^.;≥≤<>=]{{0,32}}?){rpat}", text):
+                if re.search(_NON_TARGET_NOUN, m.group("gap"), re.I):
+                    continue
+                s1, s2 = (m.start(2), m.end(2)), (m.start(4), m.end(4))
+                if overlaps(s1) or overlaps(s2):
+                    continue
+                v1, v2_val = _fraction(m.group(2), m.group(3)), _fraction(m.group(4), m.group(5))
+                lo_v, hi_v = min(v1, v2_val), max(v1, v2_val)
+                add(name, ">=", lo_v, s1)
+                add(name, "<=", hi_v, s2)
                 break
-    modulus = (r"(?:E\*|E_eff|\bE\b|effective (?:young'?s )?(?:elastic )?modulus(?: E\*)?|effective stiffness(?: E\*)?|"
-               r"(?:isotropic )?(?:young'?s )?modulus|stiffness)")
-    if m := re.search(rf"{modulus}[^.;≥≤<>=]{{0,60}}?{_GE} ?{_NUM} ?(GPa|E_?s\b|\*? ?E_?s\b|of (?:the )?solid|times)", text, re.I):
-        add("e_star_gpa" if m.group(2).lower() == "gpa" else "e_star_rel", ">=", float(m.group(1)), (m.start(1), m.end(1)))
-    if m := re.search(rf"(?:k_par|k_parallel|k∥|in-plane (?:thermal )?conductivity)[^.;≥≤<>=]{{0,30}}?{_GE} ?{_NUM}", text, re.I):
-        add("k_par", ">=", float(m.group(1)), (m.start(1), m.end(1)))
-    if m := re.search(rf"(?:k_perp|k⊥|through-plane (?:thermal )?conductivity|cross-plane (?:thermal )?conductivity)"
-                      rf"[^.;≥≤<>=]{{0,30}}?{_LE} ?{_NUM}", text, re.I):
-        add("k_perp", "<=", float(m.group(1)), (m.start(1), m.end(1)))
+        # Lower and upper bounds (e.g. 'reflectance R <= 0.02', 'reflectance (R) >= 0.95', 'R <= 0.02')
+        for comp, pat in ((">=", _GE), ("<=", _LE)):
+            for m in re.finditer(rf"{label}(?P<gap>[^.;≥≤<>=]{{0,40}}?){pat} ?{_NUM} ?(%)?{_PROB_UNIT_GUARD}", text):
+                if re.search(_NON_TARGET_NOUN, m.group("gap"), re.I):
+                    continue
+                span = (m.start(2), m.end(2))
+                if not overlaps(span):
+                    add(name, comp, _fraction(m.group(2), m.group(3)), span)
+                    break
+
+    modulus = (r"(?:E\*|E_eff|\bE\b|effective (?:young'?s )?(?:elastic )?modulus(?: ?\(?E\*\)?)?|"
+               r"effective stiffness(?: ?\(?E\*\)?)?|(?:isotropic )?(?:young'?s )?modulus|stiffness)")
+    mod_unit = r"(GPa|E_?s\b|\*? ?E_?s\b|of (?:the )?solid|times)"
+    for comp, pat in ((">=", _GE), ("<=", _LE)):
+        if m := re.search(rf"{modulus}[^.;≥≤<>=]{{0,60}}?{pat} ?{_NUM} ?{mod_unit}", text, re.I):
+            add("e_star_gpa" if m.group(2).lower() == "gpa" else "e_star_rel", comp, float(m.group(1)),
+                (m.start(1), m.end(1)))
+
+    k_par_label = r"(?:k_par|k_parallel|k∥|in-plane (?:thermal )?conductivity)"
+    k_perp_label = r"(?:k_perp|k⊥|through-plane (?:thermal )?conductivity|cross-plane (?:thermal )?conductivity)"
+    for name, label in (("k_par", k_par_label), ("k_perp", k_perp_label)):
+        for comp, pat in ((">=", _GE), ("<=", _LE)):
+            for m in re.finditer(rf"{label}[^.;≥≤<>=/]{{0,30}}?{pat} ?{_NUM}", text, re.I):
+                span = (m.start(1), m.end(1))
+                if not overlaps(span):
+                    add(name, comp, float(m.group(1)), span)
+                    break
     return out
 
 
-def _domain(targets: list[PropertyTarget], text: str) -> str:
+def _domain(targets: list[PropertyTarget], text: str, *, anisotropy_ratio: float | None = None) -> str:
     names = {t.name for t in targets}
     if names & {"e_star_gpa", "e_star_rel"}:
         return "MECHANICAL"
-    if names & {"k_par", "k_perp"}:
+    if names & {"k_par", "k_perp"} or anisotropy_ratio is not None:
         return "THERMAL"
     if "absorption" in names and re.search(r"\b\d+ ?k?Hz\b|acoustic|sound", text, re.I):
         return "ACOUSTIC"
     if names:
         return "OPTICAL"
     raise ConfigError(
-        "no target property with a numeric bound was found; state it as e.g. 'reflectance >= 0.95', "
-        "'E* >= 0.08 E_s', 'absorption >= 0.8' or 'k_par >= 50', or pass a JSON InitLock")
+        "no target property with a numeric bound was found; state a lower or upper bound such as "
+        "'reflectance >= 0.95', 'reflectance R <= 0.02', 'transmittance >= 0.98', 'E* >= 0.08 E_s', "
+        "'absorption >= 0.8', 'k_par >= 50' or 'k_par / k_perp >= 50', or pass a JSON InitLock")
 
 
 def _reading_text(directive: str, parser_version: int) -> str:
@@ -246,12 +304,19 @@ def parse_directive(directive: str, parser_version: int = PARSER_VERSION) -> Ini
 
 def _parse_text(directive: str, text: str, parser_version: int) -> InitLock:
     v2, v3 = parser_version >= 2, parser_version >= 3
-    targets = _targets(text, v2)
+    ratio = _anisotropy_ratio(text) if v2 else None
+    used_spans = [ratio[1]] if ratio is not None else []
+    targets = _targets(text, v2, used_spans=used_spans)
     for t in targets:
-        if t.name in ("reflectance", "transmittance", "absorption") and t.threshold > 1:
-            _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")
-    domain = _domain(targets, text)
+        if t.name in ("reflectance", "transmittance", "absorption"):
+            if t.comparator == ">=" and t.threshold > 1:
+                _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")
+            if t.comparator == "<=" and t.threshold < 0:
+                _refuse("REFUSED_IMPOSSIBLE", f"{t.name} <= {t.threshold} is negative for a passive structure")
+    domain = _domain(targets, text, anisotropy_ratio=ratio[0] if ratio is not None else None)
     fields: dict[str, Any] = {"directive_text": directive, "physics_domain": domain, "targets": tuple(targets)}
+    if domain == "THERMAL" and ratio is not None:
+        fields["anisotropy_ratio_min"] = ratio[0]
     defaults: list[str] = []
 
     rest = text

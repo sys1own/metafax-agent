@@ -128,8 +128,12 @@ def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> Met
                  (mirror, "SPUTTER_AL")]
         return _planar(family, lock, packs, built, extra_steps=[("WET_ETCH_HF", 1)])
     if kind == "antireflection":
+        mats: tuple[str, ...] = ("MgF2", "Al2O3")
+        if len(lock.stack_materials) == 2:
+            a, b = lock.stack_materials
+            mats = (a, b) if packs.nk(a, lam).real <= packs.nk(b, lam).real else (b, a)
         built = [(LayerSpec(material=m, thickness_nm=round(lam / (4 * packs.nk(m, lam).real), 2)),
-                  operator_for(packs, m, tool)) for m in ("MgF2", "Al2O3")]
+                  operator_for(packs, m, tool)) for m in mats]
         return _planar(family, lock, packs, built)
     if kind == "lattice":
         op = lattice_operator(t, lock, packs)

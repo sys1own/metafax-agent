@@ -176,11 +176,16 @@
       <section id="plan-card" class="card amber-card" hidden>
         <div class="card-head"><h2 class="section-title">Plan Review &amp; Assumptions</h2><span id="plan-meta" class="micro-label"></span></div>
         <p id="plan-goal" class="note"></p>
+        <div id="plan-directive-wrap" class="plan-directive-wrap" hidden>
+          <span class="micro-label">Proposed Directive</span>
+          <p id="plan-directive" class="plan-directive mono"></p>
+        </div>
         <dl id="plan-fields" class="kv-grid"></dl>
         <div id="plan-chips" class="chips"></div>
         <span class="micro-label">assumptions_ledger <span id="plan-count" class="count-badge mono"></span></span>
         <ul id="plan-ledger" class="ledger"></ul>
         <div class="action-row">
+          <button id="plan-replan-btn" type="button" class="btn-amber" hidden>Apply Answers &amp; Re-plan</button>
           <button id="plan-apply-btn" type="button" class="btn-hairline">Apply Plan to Inputs</button>
           <button id="plan-run-btn" type="button" class="btn-primary">Approve Assumptions &amp; Run</button>
           <button id="plan-cancel-btn" type="button" class="btn-hairline">Cancel Plan</button>
