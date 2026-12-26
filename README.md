@@ -35,6 +35,8 @@ Metafax-Agent answers both, and keeps them separate from the thing that proposes
 
 Out-of-scope requests are refused by a deterministic preflight before any workspace is created or any money is spent (exit code 5).
 
+**Stated limits are enforced or refused.** A total thickness cap (optical and acoustic stacks) and thickness tolerances in percent, nm, um or mm become part of the locked task and are checked on every design. Only normal incidence is certified, so an oblique angle is refused. A quantitative limit that cannot be bound to the locked task, such as a thickness cap on a homogenized thermal laminate, is refused by name (exit code 5) rather than ignored. When isotropic stiffness is required, directional lattices are excluded.
+
 **Sealed data-pack coverage.** The bundled data packs currently seal reference families for four domains: Optical / Photonic (4 families: 1st- and 3rd-order Bragg, air-gap Al mirror, antireflection), Mechanical Lattice (3 families: pyramidal, gyroid TPMS, octet truss), Acoustic / Phononic (2 families: labyrinthine channel and gyroid porous absorbers), and Thermal (1 family: Copper/PDMS laminate). Passive RF / THz has no sealed reference data pack yet and is shown as disabled in the workspace until sealed RF/THz dispersion and process packs are added.
 
 **Conditional feasibility.** A certified verdict means that the design satisfies the stated targets under the analytical closures named in its dossier, the stated tolerance box, and a list of empirical priors (material constants, process temperatures, minimum feature sizes, etch selectivity) that you approved. It does not cover adhesion, deposition kinetics, residual stress, roughness or any full-wave effect. The bundled data packs are curated prototype values, not measurements of your tools.
@@ -45,7 +47,7 @@ Out-of-scope requests are refused by a deterministic preflight before any worksp
 
 ### Verification
 
-- **Layered optics and acoustics.** A Redheffer star-product scattering matrix is reduced as a balanced binary tree. Thickness tolerances are carried as affine interval boxes with centered complex division, in Python and again in a dependency-free Rust kernel. When one box straddles a threshold that the nominal design passes, the most sensitive layers are subdivided (depth at most 2) before any conclusion. An enclosure that still cannot decide is reported as inconclusive, never as a failure.
+- **Layered optics and acoustics.** A Redheffer star-product scattering matrix is reduced as a balanced binary tree. Thickness tolerances are carried as affine interval boxes with centered complex division, in Python and again in a dependency-free Rust kernel. When one box straddles a threshold that the nominal design passes, the most sensitive layers are subdivided before any conclusion. Deep lossless stacks are also bounded layer by layer in polar form, which stays tight at dozens of layers. An enclosure that still cannot decide is reported as inconclusive, never as a failure.
 - **Lattices and composites.** Gibson-Ashby and Euler buckling closures, Hashin-Shtrikman, Wiener and Maxwell-Garnett bounds. A target above a universal upper bound is refuted immediately with a proof of infeasibility.
 - **Process sequence.** Each step is an operator with a temperature, a smallest feature, a tolerance and etch chemistry. The sequence is solved as a 0/1 system; SCIP extracts a minimal conflicting set and Z3 an independent unsat core, and the two must agree.
 - **Parity.** 32 fixed design points are evaluated by both the Python and the Rust implementations and must agree to 1e-11.
@@ -53,7 +55,9 @@ Out-of-scope requests are refused by a deterministic preflight before any worksp
 
 ### Search
 
-Cycle 0 costs nothing: reference architectures are instantiated, evaluated, and either certified, kept as a bridge candidate, or pruned. Each later cycle picks one candidate, sends the model a compact description of its gap, receives a constrained JSON edit, rejects edits that are already refuted without running any solver, and verifies the rest. The prompt is built from three blocks whose prefix stays byte-identical for up to five cycles, so provider prompt caching applies.
+Cycle 0 costs nothing: reference architectures are instantiated, evaluated, and either certified, kept as a bridge candidate, or pruned. A family is pruned only on a proof (an analytical bound or a complete search of its finite choices); failing to find a repair leaves it open, and an exhausted-frontier verdict requires every family to be excluded this way. Each later cycle picks one candidate, sends the model a compact description of its gap, receives a constrained JSON edit, rejects edits that are already refuted without running any solver, and verifies the rest. The prompt is built from three blocks whose prefix stays byte-identical for up to five cycles, or until the search changes direction, so provider prompt caching applies.
+
+A directive that asks for a Pareto trade-off keeps refining after the first certified design, at no model cost. Every member of the frontier passes the full certificate. The run is called converged only with at least three non-dominated designs whose dominated volume gained under 0.5 percent in each of the last four rounds.
 
 ### Documents in a workspace
 
@@ -112,7 +116,7 @@ metafax resume --workspace runs/bragg-live --approve-assumptions
 | Command | What it does |
 |---|---|
 | `metafax run --directive TEXT_OR_FILE --workspace DIR --budget-usd N` | Seed, search and certify. Options: `--provider deepseek` or `scripted`, `--approve-assumptions`, `--packs DIR`, `--pricing FILE`, `--max-cycles N` |
-| `metafax resume --workspace DIR` | Continue a paused, budget-exhausted or interrupted run. `--budget-usd` raises the cap |
+| `metafax resume --workspace DIR` | Continue a paused, budget-exhausted or interrupted run. `--budget-usd` raises the cap, `--max-cycles` raises the cycle limit |
 | `metafax audit --workspace DIR` | Offline re-verification of seals, ledger chain, frozen core, parity and verdict |
 | `metafax status --workspace DIR` | Last checkpoint, spend and cache hit ratio |
 | `metafax probe --workspace DIR --set NAME=VALUE --tolerance-nm N` | Free what-if on a certified design; requires a clean audit and writes nothing |
@@ -156,7 +160,7 @@ The workspace has **no authentication**. Keep it on localhost. It serves every s
 
 ### While it runs
 
-The deck at the top shows the six search modes, the gap between the forward and reverse frontiers (zero means they have met), progress per cycle, prompt cache hit ratio, elapsed time, spend against the cap, and Pause and Stop. The processing log streams over server-sent events and survives a page reload without duplicated lines.
+The deck at the top shows the six search modes, the gap between the forward and reverse frontiers (zero means they have met), progress per cycle, prompt cache hit ratio, elapsed time, spend against the cap, and Pause and Stop. Resume keeps the run's own spend cap; a run that stopped on its cap offers a separate control to set a higher one. The processing log streams over server-sent events and survives a page reload without duplicated lines.
 
 ### Inspector tabs
 
@@ -165,7 +169,7 @@ The deck at the top shows the six search modes, the gap between the forward and 
 | Synthesis Dossier | The sealed dossier, its certified statement and the fabrication sequence as a flow of process steps |
 | Process Spec | The unsealed build notes, marked as exploratory; optional model commentary is metered and labeled unverified |
 | Frontier & Gap Log | Design families explored, the gap witnesses that were sent to the model, refutation certificates, billing and progress log |
-| Pareto & Probe | For Bragg stacks, worst-case reflectance against process steps; a free what-if form with nominal and interval results. Leaving the certified box is flagged `OUT_OF_CERTIFIED_DOMAIN` |
+| Pareto & Probe | The certified frontier of a Pareto run, or for other Bragg stacks a nominal sweep labeled as not certified; a free what-if form with nominal and interval results. Leaving the certified box is flagged `OUT_OF_CERTIFIED_DOMAIN` |
 | Audit & Export | Live `metafax audit`, and downloads of the audit bundle, design IR and process sequence |
 
 ### Projects and commands
