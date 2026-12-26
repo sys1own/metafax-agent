@@ -189,7 +189,9 @@ def create_app(config: ServerConfig, *, allowed_hosts: tuple[str, ...] = ()) -> 
 
     @app.post("/api/v1/runs/{run_id}/resume", status_code=202)
     def resume(run_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        return svc.runs.resume(run_id, (payload or {}).get("budget_cap_usd"))
+        body = payload or {}
+        return svc.runs.resume(run_id, body.get("budget_cap_usd"), confirm_increase=body.get("confirm_cap_increase") is True,
+                               max_cycles=body.get("max_cycles"))
 
     @app.post("/api/v1/runs/{run_id}/approve", status_code=202)
     def approve(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:

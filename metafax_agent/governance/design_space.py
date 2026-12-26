@@ -26,6 +26,7 @@ from metafax_agent.sim.lattice_materials import (
     patterning_operators,
     unconverted,
 )
+from metafax_agent.sim.lattice_mechanics import isotropy_eligible
 from metafax_agent.sim.process_dag import material_id
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 
@@ -136,7 +137,10 @@ def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> Met
         lattice = LatticeSpec(
             topology=t["topology"], material=op.deposits_material or "ACRYLATE",
             relative_density=rho, inclination_deg=lock.inclination_deg or t["inclination_deg"],
-            feature_um=lock.feature_um or t["feature_um"], feature_tol_um=lock.feature_tol_um,
+            feature_um=lock.feature_um or t["feature_um"],
+            feature_tol_um=max(lock.feature_tol_um, lock.tol_abs_nm / 1000,
+                               lock.tol_rel * (lock.feature_um or t["feature_um"])),
+            density_tol_rel=lock.tol_rel,
         )
         return MetaIR(
             family_id=family["family_id"], family_label=family["label"], physics_domain="MECHANICAL",
@@ -163,6 +167,20 @@ def instantiate(family: dict[str, Any], lock: InitLock, packs: DataPacks) -> Met
 
 
 # ----------------------------------------------------------------------------------------------- edits
+def domain_materials(physics_domain: str, packs: DataPacks) -> set[str]:
+    """Materials the evaluator of this physics domain has data for; nothing else may enter a design."""
+    if physics_domain in ("OPTICAL", "RF_THZ"):
+        return set(packs.optical)
+    if physics_domain == "ACOUSTIC":
+        return set(packs.jca) | {"AIR"}
+    return set(packs.solids)
+
+
+def _require_domain(ir: MetaIR, material: str | None, packs: DataPacks, what: str) -> None:
+    if material is not None and material not in domain_materials(ir.physics_domain, packs):
+        raise SchemaFriction(f"{what}: '{material}' has no sealed {ir.physics_domain.lower()} data")
+
+
 def locked_materials(lock: InitLock) -> set[str]:
     out = {x.material for x in lock.existing_layers}
     out |= set(lock.stack_materials)
@@ -397,6 +415,13 @@ def _tune(ir: MetaIR, lock: InitLock, deltas: dict[str, float]) -> MetaIR:
 
 def apply_proposal(ir: MetaIR, proposal: LocalProbeProposal, lock: InitLock, packs: DataPacks) -> MetaIR:
     """Apply only the fields belonging to the proposal's edit operation; returns a new design."""
+    out = _edited(ir, proposal, lock, packs)
+    if lock.isotropic and out.lattice is not None and not isotropy_eligible(out.lattice.topology, lock.planar):
+        raise SchemaFriction(f"{out.lattice.topology} is directional; the lock requires isotropic stiffness")
+    return out
+
+
+def _edited(ir: MetaIR, proposal: LocalProbeProposal, lock: InitLock, packs: DataPacks) -> MetaIR:
     unknown = [o for o in proposal.new_operator_ids if o not in packs.operators]
     if unknown:
         raise SchemaFriction(f"operators not allow-listed: {unknown}")
@@ -409,6 +434,8 @@ def apply_proposal(ir: MetaIR, proposal: LocalProbeProposal, lock: InitLock, pac
         applied = 0
         for oid in proposal.new_operator_ids:
             try:
+                if op == "INSERT_PROCESS_BRIDGE":
+                    _require_domain(out, packs.operator(oid).deposits_material, packs, oid)
                 out = (_substitute(out, packs.operator(oid), packs, lock) if op == "SUBSTITUTE_OPERATOR"
                        else _insert(out, packs.operator(oid), packs))
                 applied += 1
@@ -425,9 +452,8 @@ def apply_proposal(ir: MetaIR, proposal: LocalProbeProposal, lock: InitLock, pac
         if len(proposal.material_substitutions) != 1:
             raise SchemaFriction("SWAP_SINGLE_MATERIAL needs exactly one substitution")
         ((old, new),) = proposal.material_substitutions.items()
-        if material_id(new) not in packs.solids and new not in packs.optical and new not in packs.jca:
-            raise SchemaFriction(f"material '{new}' is not allow-listed")
-        return _swap_material(ir, old, new, lock, packs)
+        _require_domain(ir, material_id(new), packs, "material substitution")
+        return _swap_material(ir, old, material_id(new), lock, packs)
     if op == "TUNE_UNIT_CELL_PARAMS":
         if not proposal.parameter_deltas:
             raise SchemaFriction("TUNE_UNIT_CELL_PARAMS needs parameter_deltas")

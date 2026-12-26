@@ -11,10 +11,12 @@ import importlib.resources
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import blake3
 
+from metafax_agent.schemas import heartbeat
 from metafax_agent.schemas.errors import ToolchainError
 from metafax_agent.sim.tmm_affine import CertResult, Stack
 
@@ -90,19 +92,32 @@ def binary_path() -> Path:
     return _locate(os.environ.get("METAFAX_SIM_RUNTIME_BIN"), str(cache_root()))
 
 
+def _communicate(text: str, timeout_s: float) -> tuple[int, str, str]:
+    """One kernel process, with a heartbeat while a long batch is still running."""
+    deadline = time.monotonic() + timeout_s
+    with subprocess.Popen(
+            [str(binary_path())], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        payload: str | None = text
+        while True:
+            try:
+                stdout, stderr = proc.communicate(payload, timeout=heartbeat.INTERVAL_SECS)
+                return proc.returncode, stdout, stderr
+            except subprocess.TimeoutExpired as exc:
+                payload = None  # already being written; communicate must not be handed it again
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    raise ToolchainError(f"native kernel exceeded {timeout_s}s") from exc
+                heartbeat.beat()
+
+
 def run(requests: list[str], timeout_s: float = 600.0) -> list[str]:
     if not requests:
         return []
-    try:
-        proc = subprocess.run(
-            [str(binary_path())], input="\n".join(requests) + "\n", capture_output=True, text=True,
-            timeout=timeout_s, check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ToolchainError(f"native kernel exceeded {timeout_s}s") from exc
-    lines = proc.stdout.splitlines()
-    if proc.returncode != 0 or len(lines) != len(requests):
-        raise ToolchainError(f"native kernel failed (rc={proc.returncode}): {proc.stderr[-500:]}")
+    heartbeat.beat()
+    returncode, stdout, stderr = _communicate("\n".join(requests) + "\n", timeout_s)
+    lines = stdout.splitlines()
+    if returncode != 0 or len(lines) != len(requests):
+        raise ToolchainError(f"native kernel failed (rc={returncode}): {stderr[-500:]}")
     bad = next((ln for ln in lines if ln.startswith("ERR ")), None)
     if bad:
         raise ToolchainError(f"native kernel rejected a request: {bad}")

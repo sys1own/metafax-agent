@@ -98,7 +98,8 @@ def run(directive, workspace, budget_usd, provider, approve_assumptions, packs, 
 @click.option("--budget-usd", type=click.FloatRange(min=0.0), help="Raise the cap of a budget-exhausted run.")
 @click.option("--provider", type=click.Choice(PROVIDERS), help="Defaults to the provider of the original run.")
 @click.option("--pricing", type=click.Path(exists=True, dir_okay=False))
-def resume(workspace, approve_assumptions, budget_usd, provider, pricing) -> None:
+@click.option("--max-cycles", type=click.IntRange(min=1), help="Raise the probe-cycle limit, including one already reached.")
+def resume(workspace, approve_assumptions, budget_usd, provider, pricing, max_cycles) -> None:
     """Continue a paused, exhausted or interrupted run without re-buying completed calls."""
     require_workspace(workspace)
     with StateDB(Path(workspace) / STATE_DB_NAME) as db:
@@ -106,7 +107,7 @@ def resume(workspace, approve_assumptions, budget_usd, provider, pricing) -> Non
     provider, pricing = provider or saved["name"], pricing or saved["pricing"]
     outcome = resume_pipeline(
         workspace, provider_factory=_factory(provider, pricing), approve_assumptions=approve_assumptions,
-        budget_usd=budget_usd, progress=_say)
+        budget_usd=budget_usd, max_cycles=max_cycles, progress=_say)
     _finish("resume", workspace, outcome)
 
 

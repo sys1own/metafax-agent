@@ -13,19 +13,20 @@ import time
 import uuid
 from typing import Any
 
-from metafax_agent.control.live_pipeline import resume_pipeline, run_pipeline
+from metafax_agent.control.live_pipeline import DEFAULT_MAX_CYCLES, resume_pipeline, run_pipeline
 from metafax_agent.docs_writer.progress_log import append_log
 from metafax_agent.docs_writer.synthesis_dossier import STATE_DB_NAME, publish
 from metafax_agent.schemas.errors import MetafaxError
 from metafax_agent.service.config import ServerConfig
 from metafax_agent.service.errors import ServiceError, not_found
-from metafax_agent.service.project_service import ACTIVE, AWAITING, RESUMABLE, ProjectStore
+from metafax_agent.service.project_service import ACTIVE, AWAITING, ProjectStore, can_resume
 from metafax_agent.service.sse_v2 import EventBroker
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 from metafax_agent.storage.state_db import StateDB
 
 log = logging.getLogger("metafax.run")
 MAX_ACTIVE_RUNS = 2
+MAX_CYCLE_LIMIT = 500
 
 
 def approval_digest(assumptions: list[str]) -> str:
@@ -87,7 +88,7 @@ class RunManager:
             "run_id": run_id, "project_id": meta["project_id"], "running": self.is_alive(run_id),
             "status": meta["status"], "cycles": meta["cycles"], "settled_usd": meta["settled_usd"],
             "cap_usd": meta["cap_usd"], "exit_code": meta["exit_code"], "note": meta["note"],
-            "telemetry": meta["telemetry"], "resumable": meta["status"] in RESUMABLE and self.store.has_state(meta["project_id"]),
+            "telemetry": meta["telemetry"], "resumable": can_resume(meta) and self.store.has_state(meta["project_id"]),
             "approval": None,
         }
         if meta["status"] == AWAITING and record:
@@ -130,18 +131,28 @@ class RunManager:
         return self._launch(project_id, "run", directive=directive, budget_usd=budget_usd,
                             approved_priors=approved_priors, inherited_refutations=inherited_refutations)
 
-    def resume(self, run_id: str, budget_usd: Any = None) -> dict[str, Any]:
+    def resume(self, run_id: str, budget_usd: Any = None, *, confirm_increase: bool = False,
+               max_cycles: Any = None) -> dict[str, Any]:
         project_id = self.project_of(run_id)
         meta = self.store.read(project_id)
         if meta["status"] == AWAITING:
             raise ServiceError(409, "APPROVAL_REQUIRED", "this run is waiting for the assumptions ledger to be approved",
                                "POST /api/v1/runs/{id}/approve with the assumptions_digest")
-        if meta["status"] not in RESUMABLE or not self.store.has_state(project_id):
+        if not can_resume(meta) or not self.store.has_state(project_id):
             raise ServiceError(409, "NOTHING_TO_RESUME", f"a run in state {meta['status']} cannot be resumed")
+        if max_cycles is not None and (type(max_cycles) is not int or not 1 <= max_cycles <= MAX_CYCLE_LIMIT):
+            raise ServiceError(400, "INVALID_MAX_CYCLES", f"max_cycles must be a whole number from 1 to {MAX_CYCLE_LIMIT}")
+        if max_cycles is None and meta.get("stop_reason") == "MAX_CYCLES":  # resuming such a stop means more cycles
+            max_cycles = min(meta["cycles"] + DEFAULT_MAX_CYCLES, MAX_CYCLE_LIMIT)
         cap = None if budget_usd in (None, "") else self.cap(budget_usd)
+        stored = meta.get("cap_usd")
+        if cap is not None and stored is not None and cap > stored + 1e-12 and confirm_increase is not True:
+            raise ServiceError(409, "CAP_INCREASE_NOT_CONFIRMED",
+                               f"this run is capped at ${stored:g}; resuming at ${cap:g} would raise it",
+                               "omit budget_cap_usd to keep the cap, or send confirm_cap_increase: true")
         if cap is not None:
             self.store.update(project_id, cap_usd=cap)
-        return self._launch(project_id, "resume", budget_usd=cap, approve=False)
+        return self._launch(project_id, "resume", budget_usd=cap, approve=False, max_cycles=max_cycles)
 
     def approve(self, run_id: str, digest: str | None) -> dict[str, Any]:
         project_id = self.project_of(run_id)
@@ -184,7 +195,7 @@ class RunManager:
 
     def _work(self, run_id: str, project_id: str, kind: str, *, directive: str = "", budget_usd: float | None = None,
               approved_priors: list[str] | None = None, approve: bool = False,
-              inherited_refutations: list[dict[str, Any]] | None = None) -> None:
+              inherited_refutations: list[dict[str, Any]] | None = None, max_cycles: int | None = None) -> None:
         workspace = self.store.workspace(project_id)
 
         def say(line: str) -> None:
@@ -208,7 +219,7 @@ class RunManager:
             else:
                 outcome = resume_pipeline(
                     workspace, provider_factory=factory, budget_usd=budget_usd, approve_assumptions=approve,
-                    packs_dir=self.config.packs_dir, **common)
+                    packs_dir=self.config.packs_dir, max_cycles=max_cycles, **common)
             publish(workspace)
             with StateDB(workspace / STATE_DB_NAME) as db:
                 spent = db.billing_total_usd()
@@ -217,7 +228,7 @@ class RunManager:
             self._close(project_id, run_id)
             self.store.update(
                 project_id, status=outcome.verdict, exit_code=outcome.exit_code, cycles=record["cycles"],
-                settled_usd=spent, note=self._scrub(record["note"]))
+                settled_usd=spent, note=self._scrub(record["note"]), stop_reason=record.get("stop_reason", ""))
             if outcome.verdict == AWAITING:
                 self.broker.publish(run_id, "assumptions", {
                     "assumptions": record["assumptions"], "pending": record["pending_assumptions"],

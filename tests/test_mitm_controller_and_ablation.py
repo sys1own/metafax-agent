@@ -56,11 +56,11 @@ def test_task2_distance_factors_into_three_axes():
     assert {k: round(v, 4) for k, v in branch.breakdown.items() if v} == {"res": 0.0983, "geo": 0.0531, "dim": 0.0989}
 
 
-def test_task3_prunes_two_families_at_zero_tokens():
+def test_task3_records_two_walls_at_zero_tokens_and_excludes_no_unproven_family():
     engine = engine_for(TASK3)
     engine.seed()
     status = {f: b.status for f, b in engine.branches.items()}
-    assert status == {"FAM-OPT-01": "PRUNED_SUBSPACE", "FAM-OPT-02": "PRUNED_SUBSPACE", "FAM-OPT-03": "ACTIVE_BRIDGE"}
+    assert status == dict.fromkeys(("FAM-OPT-01", "FAM-OPT-02", "FAM-OPT-03"), "ACTIVE_BRIDGE")
     kinds = {e.certificate.cert_kind for e in engine.ledger.entries.values()}
     assert {"ToleranceCollapseWitness", "ChemicalIncompatibilityWitness"} <= kinds
     assert engine.budget.spent_usd == 0.0
@@ -90,8 +90,9 @@ def test_two_step_task_needs_two_probes_and_unprobed_approval_pauses():
     engine.approved = True
     outcome = engine.run()
     assert outcome.verdict == "GOAL_ACHIEVED_CERTIFIED" and outcome.record["cycles"] == 2
-    # the bridge introduces a new operator prior, which is one of the forced epoch rollovers
-    assert outcome.record["epoch_rollovers"] == 2
+    # the bridge introduces a new operator prior, which waits in Block C: both probes share one cached prefix
+    assert outcome.record["epoch_rollovers"] == 1
+    assert len({entry["prefix_blake3"] for entry in outcome.record["cycle_log"]}) == 1
 
 
 # ------------------------------------------------------------------------------ anti-gaming

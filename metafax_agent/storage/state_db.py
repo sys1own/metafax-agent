@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     seal_hex TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS run_checkpoints (
     cycle INTEGER PRIMARY KEY, mode TEXT NOT NULL, payload_jcs TEXT NOT NULL, seal_hex TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS run_journal (
+    stream TEXT NOT NULL, seq INTEGER NOT NULL, payload_jcs TEXT NOT NULL, seal_hex TEXT NOT NULL, PRIMARY KEY (stream, seq));
 """
 
 _SEALED_TABLES = {
@@ -50,6 +52,21 @@ _SEALED_TABLES = {
     "llm_calls": ("call_key", SealTag.CYCLE_BRIEF),
     "run_checkpoints": ("cycle", SealTag.CHECKPOINT_STATE),
 }
+
+
+JOURNAL_STREAMS = ("cycle_log", "witnesses", "progress.receipts", "meta.history", "signatures")
+"""Checkpoint lists that only ever grow. Each item is stored once; a checkpoint records how many it covers."""
+UNORDERED_STREAMS = ("signatures",)
+
+
+def _split(payload: dict[str, Any], stream: str) -> tuple[dict[str, Any], str]:
+    """The (shallow-copied) dictionary holding one journaled list, and the list's key inside it."""
+    *parents, key = stream.split(".")
+    node = payload
+    for name in parents:
+        node[name] = dict(node.get(name) or {})
+        node = node[name]
+    return node, key
 
 
 class StateDB:
@@ -159,12 +176,51 @@ class StateDB:
         return None if row is None else json.loads(row["payload_jcs"])
 
     def save_checkpoint(self, cycle: int, mode: str, payload: Any) -> None:
-        jcs, seal = self._sealed(SealTag.CHECKPOINT_STATE, payload)
-        self._write("INSERT OR REPLACE INTO run_checkpoints VALUES (?,?,?,?,?)", (cycle, mode, jcs, seal, time.time()))
+        """Store the state with its growing lists journaled, so checkpoint size does not grow with the run."""
+        payload = dict(payload)
+        before = self._latest_checkpoint_row()
+        covered = json.loads(before["payload_jcs"]).get("journal", {}) if before else {}
+        journal: dict[str, int] = {}
+        with self._conn:
+            for stream in JOURNAL_STREAMS:
+                node, key = _split(payload, stream)
+                if key not in node:
+                    continue
+                items = list(node.pop(key))
+                start = min(int(covered.get(stream, 0)), len(items))
+                if stream in UNORDERED_STREAMS:
+                    start = int(covered.get(stream, 0))
+                    kept = self._journal(stream, start)
+                    items = kept + sorted(set(items) - set(kept))
+                self._conn.execute("DELETE FROM run_journal WHERE stream=? AND seq>=?", (stream, start))
+                for seq in range(start, len(items)):
+                    jcs, seal = self._sealed(SealTag.CHECKPOINT_STATE, items[seq])
+                    self._conn.execute("INSERT INTO run_journal VALUES (?,?,?,?)", (stream, seq, jcs, seal))
+                journal[stream] = len(items)
+            payload["journal"] = journal
+            jcs, seal = self._sealed(SealTag.CHECKPOINT_STATE, payload)
+            self._conn.execute("INSERT OR REPLACE INTO run_checkpoints VALUES (?,?,?,?,?)",
+                               (cycle, mode, jcs, seal, time.time()))
+
+    def _journal(self, stream: str, count: int) -> list[Any]:
+        rows = self._conn.execute(
+            "SELECT payload_jcs FROM run_journal WHERE stream=? AND seq<? ORDER BY seq", (stream, count)).fetchall()
+        return [json.loads(r["payload_jcs"]) for r in rows]
+
+    def _latest_checkpoint_row(self) -> sqlite3.Row | None:
+        return self._conn.execute("SELECT * FROM run_checkpoints ORDER BY cycle DESC LIMIT 1").fetchone()
 
     def latest_checkpoint(self) -> dict[str, Any] | None:
-        row = self._conn.execute("SELECT * FROM run_checkpoints ORDER BY cycle DESC LIMIT 1").fetchone()
-        return None if row is None else {**dict(row), "payload": json.loads(row["payload_jcs"])}
+        """The newest checkpoint with its journaled lists put back."""
+        row = self._latest_checkpoint_row()
+        if row is None:
+            return None
+        payload = json.loads(row["payload_jcs"])
+        for stream, count in payload.pop("journal", {}).items():
+            node, key = _split(payload, stream)
+            items = self._journal(stream, int(count))
+            node[key] = sorted(items) if stream in UNORDERED_STREAMS else items
+        return {**dict(row), "payload": payload}
 
     # billing ----------------------------------------------------------------
     def append_billing(self, payload: dict[str, Any]) -> str:
@@ -216,7 +272,22 @@ class StateDB:
             for r in self._conn.execute(f"SELECT {key} AS k, {column} AS j, seal_hex FROM {table}").fetchall():  # noqa: S608
                 if seal_bytes(tag, r["j"].encode("utf-8")) != r["seal_hex"]:
                     failures.append(f"{table}[{r['k']}]: seal mismatch")
+        failures += self._verify_journal()
         for r in self._conn.execute("SELECT mep_digest, tag, payload_jcs, seal_hex FROM refutation_ledger").fetchall():
             if seal_bytes(r["tag"], r["payload_jcs"].encode("utf-8")) != r["seal_hex"]:
                 failures.append(f"refutation_ledger[{r['mep_digest'][:12]}]: seal mismatch")
+        return failures
+
+    def _verify_journal(self) -> list[str]:
+        """Journal seals, and that no checkpoint covers more entries than are still there."""
+        if not self._conn.execute("SELECT 1 FROM sqlite_master WHERE name='run_journal'").fetchone():
+            return []
+        failures = [
+            f"run_journal[{r['stream']}:{r['seq']}]: seal mismatch"
+            for r in self._conn.execute("SELECT stream, seq, payload_jcs, seal_hex FROM run_journal").fetchall()
+            if seal_bytes(SealTag.CHECKPOINT_STATE, r["payload_jcs"].encode("utf-8")) != r["seal_hex"]]
+        row = self._latest_checkpoint_row()
+        for stream, count in (json.loads(row["payload_jcs"]).get("journal", {}) if row else {}).items():
+            if len(self._journal(stream, int(count))) != int(count):
+                failures.append(f"run_journal[{stream}]: entries are missing")
         return failures

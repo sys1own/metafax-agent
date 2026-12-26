@@ -29,6 +29,12 @@ RESUMABLE = ("PAUSED_BY_OPERATOR", "STOPPED_BY_OPERATOR", "BUDGET_EXHAUSTED_CHEC
 AWAITING = "PAUSED_AWAITING_ASSUMPTION_APPROVAL"
 
 
+def can_resume(meta: dict[str, Any]) -> bool:
+    """Checkpointed runs that more work can continue, including one stopped only by its probe-cycle limit."""
+    status = meta["status"]
+    return status in RESUMABLE or (status == "STALLED_CIRCUIT_BREAKER" and meta.get("stop_reason") == "MAX_CYCLES")
+
+
 def verdict_group(status: str) -> str:
     """The semantic pill a project card shows."""
     if status in ("GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED", "FRONTIER_EXHAUSTED_CERTIFIED"):

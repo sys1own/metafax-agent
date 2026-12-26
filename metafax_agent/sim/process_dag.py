@@ -138,7 +138,7 @@ def _certificate(ir: MetaIR, conflicts: list[Conflict], iis: list[str], mus: lis
             operator_id=c.operator_id, causal_brief=brief,
             mep={"kind": "chemistry", "operator": c.operator_id, "material_below": c.material})
     metric = {"feature": "d_min_nm", "overhang": "overhang_deg", "tolerance": "feature_tol_nm"}[c.kind]
-    ratio = c.required / c.achievable if c.kind == "overhang" else c.achievable / c.required
+    ratio = c.required / max(c.achievable, 1e-9) if c.kind == "overhang" else c.achievable / max(c.required, 1e-9)
     brief = (f"{c.operator_id} achieves {metric}={c.achievable:g} but the design requires {c.required:g} "
              f"({c.kind} envelope violated).")
     return FeatureEnvelopeViolation(

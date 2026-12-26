@@ -91,8 +91,14 @@ def test_mf2_02_tolerance_bragg_5nm_certifies_and_provides_gradients(tmp_path):
     ev_fn = Evaluator(lock, packs)
     fam = seed_families(lock, packs)[0]
     ir = instantiate(fam, lock, packs)
-    # Overshoot to n_pairs=10 (INCONCLUSIVE) and confirm negative step lever + sensitivity gradient exist
-    ir_over = apply_proposal(ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas={"n_pairs": 10 - len(ir.layers) // 2}), lock, packs)
+    def pairs(count):
+        move = {"n_pairs": count - len(ir.layers) // 2}
+        return apply_proposal(ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas=move), lock, packs)
+
+    # ten pairs used to be INCONCLUSIVE from enclosure blow-up alone; the lossless enclosure decides it
+    assert ev_fn(pairs(10)).certified
+    # a stack that misses the floor gets a pair-count lever and its sensitivity
+    ir_over = pairs(3)
     ev_over = ev_fn(ir_over)
     levers = levers_for(ir_over, lock, packs, ev_over)
     assert any(lv.lever_kind == "UNIT_CELL_REPARAMETERIZE" for lv in levers)

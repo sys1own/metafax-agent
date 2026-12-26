@@ -29,10 +29,16 @@ PRICING_ENV_VAR = "METAFAX_PRICING_FILE"
 KEY_ENV_VAR = "DEEPSEEK_API_KEY"
 STAGE_A_MAX_TOKENS = 8000
 STAGE_A_RETRY_MAX_TOKENS = 16000
-STAGE_A_MIN_TOKENS = 1500
+STAGE_A_SAFE_FLOOR = 5000
+"""Never buy a reasoning call with less room than this: smaller ones are mostly truncated and wasted."""
+STAGE_A_HEADROOM = 1.1
+STAGE_A_TRUNCATED_HEADROOM = 1.25
+STAGE_A_OBSERVED = 8
 STAGE_A_EFFORT = "low"
 STAGE_B_MAX_TOKENS = 800
+STAGE_B_RETRY_MAX_TOKENS = 1600
 REPAIR_MAX_TOKENS = 256
+RETRYABLE = ("PROVIDER_TRUNCATED", "PROVIDER_EMPTY_OUTPUT")
 IDLE_READ_TIMEOUT_SECS = 90.0
 CONNECT_TIMEOUT_SECS = 20.0
 CALL_WALL_TIMEOUT_SECS = 600.0
@@ -275,43 +281,70 @@ class DeepSeekProvider:
                 f"${self.budget.cap_usd:.2f}, role {request.role})")
         return hold_id
 
+    def stage_a_floor(self) -> int:
+        """The smallest reasoning budget worth buying, raised by what this run's completions actually needed."""
+        sizes = []
+        for row in self.budget.db.billing_rows():
+            payload = row["payload"]
+            usage = payload.get("usage") or {}
+            if payload.get("settled") and str(usage.get("stage", "")).startswith("stage_a"):
+                short = payload.get("finish_reason") == "length"
+                sizes.append(int(usage.get("completion_tokens", 0))
+                             * (STAGE_A_TRUNCATED_HEADROOM if short else STAGE_A_HEADROOM))
+        needed = math.ceil(round(max(sizes[-STAGE_A_OBSERVED:], default=0), 3))
+        return min(STAGE_A_MAX_TOKENS, max(STAGE_A_SAFE_FLOOR, needed))
+
     def propose(self, request: ProbeRequest) -> ProbeResponse:
+        """Stage A (with one larger retry), then Stage B (with one larger retry on the same, already paid, prose)."""
         reasoner, fast = self.pricing.roles["reasoning"], self.pricing.roles["fast"]
         messages_a = [{"role": "system", "content": request.system_a}, {"role": "user", "content": request.block_c}]
         estimate_b = [{"role": "system", "content": request.system_b}, {"role": "user", "content": "x" * 6000}]
-        reserve_b = self._worst(fast, estimate_b, STAGE_B_MAX_TOKENS) + self._worst(fast, estimate_b, REPAIR_MAX_TOKENS)
+        reserve_b = (self._worst(fast, estimate_b, STAGE_B_MAX_TOKENS)
+                     + self._worst(fast, estimate_b, STAGE_B_RETRY_MAX_TOKENS)
+                     + self._worst(fast, estimate_b, REPAIR_MAX_TOKENS))
+        price = self.pricing.models[reasoner]
+        input_a = estimate_prompt_tokens(messages_a) * price.input_usd_per_mtok / 1e6
         usages: list[CallUsage] = []
-        failure: ProviderError | None = None
+        previous = 0
+        prose: str | None = None
+        floor = self.stage_a_floor()
         for attempt, ceiling in enumerate((STAGE_A_MAX_TOKENS, STAGE_A_RETRY_MAX_TOKENS)):
-            price = self.pricing.models[reasoner]
-            room = (self.budget.available_usd(request.role) - reserve_b
-                    - estimate_prompt_tokens(messages_a) * price.input_usd_per_mtok / 1e6)
+            room = self.budget.available_usd(request.role) - reserve_b - input_a
             max_a = min(ceiling, int(room * 1e6 / price.output_usd_per_mtok)) if room > 0 else 0
-            if max_a < STAGE_A_MIN_TOKENS:
-                if failure is not None:
-                    raise failure
+            if max_a < max(floor, previous + 1):  # a retry no larger than the truncated call would be truncated too
+                needed = input_a + max(floor, previous + 1) * price.output_usd_per_mtok / 1e6 + reserve_b
                 raise BudgetExhausted(
-                    f"the remaining budget ${self.budget.available_usd(request.role):.4f} cannot cover Stage A and Stage B")
+                    f"the remaining budget ${self.budget.available_usd(request.role):.4f} cannot fund a complete probe "
+                    f"(about ${needed:.4f}: at least {max(floor, previous + 1)} reasoning tokens plus the JSON stage)")
             hold = self._hold(request, self._worst(reasoner, messages_a, max_a) + reserve_b, f"{reasoner}+{fast}")
             try:
-                stage = "stage_a" if attempt == 0 else "stage_a_retry"
-                prose, usage_a = self._call(request, stage, reasoner, messages_a, max_a, False, hold)
+                try:
+                    stage = "stage_a" if attempt == 0 else "stage_a_retry"
+                    prose, usage_a = self._call(request, stage, reasoner, messages_a, max_a, False, hold)
+                except ProviderError as exc:
+                    if exc.code not in RETRYABLE or attempt:
+                        raise
+                    previous = max_a
+                    continue
                 usages.append(usage_a)
-                messages_b = [
-                    {"role": "system", "content": request.system_b},
-                    {"role": "user", "content": f"Analysis:\n{prose[:1800]}\n\n{request.stage_b_suffix}"},
-                ]
-                raw, usage_b = self._call(request, "stage_b", fast, messages_b, STAGE_B_MAX_TOKENS, True, hold)
+                raw, usage_b = self._stage_b(request, fast, prose, hold)
                 usages.append(usage_b)
                 return ProbeResponse(prose, raw, tuple(usages))
-            except ProviderError as exc:
-                if exc.code not in ("PROVIDER_TRUNCATED", "PROVIDER_EMPTY_OUTPUT") or attempt:
-                    raise
-                failure = exc
             finally:
                 self.budget.release(hold, reason="probe_closed")
-        assert failure is not None
-        raise failure
+        raise ProviderError("PROVIDER_EMPTY_OUTPUT", f"{reasoner} returned no usable analysis")
+
+    def _stage_b(self, request: ProbeRequest, fast: str, prose: str, hold: str) -> tuple[str, CallUsage]:
+        messages = [
+            {"role": "system", "content": request.system_b},
+            {"role": "user", "content": f"Analysis:\n{prose[:1800]}\n\n{request.stage_b_suffix}"},
+        ]
+        try:
+            return self._call(request, "stage_b", fast, messages, STAGE_B_MAX_TOKENS, True, hold)
+        except ProviderError as exc:
+            if exc.code not in RETRYABLE:
+                raise
+            return self._call(request, "stage_b_retry", fast, messages, STAGE_B_RETRY_MAX_TOKENS, True, hold)
 
     def complete(self, system: str, user: str, *, label: str, max_tokens: int = 900) -> tuple[str, CallUsage]:
         """One metered fast-model JSON call outside the search loop (planner, spec commentary)."""

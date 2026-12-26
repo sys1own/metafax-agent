@@ -115,9 +115,9 @@ def render_dossier(workspace: str | Path, db: StateDB) -> str:
     if diagnosis := record.get("diagnosis"):
         lines += ["## Why no design is certified", "", cell(diagnosis["summary"]), ""]
         if diagnosis["families"]:
-            lines += table(["family", "status", "gap d", "governing refutation"],
-                           [[f["family_id"], f["status"], f["distance"], " ".join(f["reasons"])]
-                            for f in diagnosis["families"]]) + [""]
+            lines += table(["family", "status", "gap d", "governing refutation", "undecided"],
+                           [[f["family_id"], f["status"], f["distance"], " ".join(f["reasons"]) or "-",
+                             " ".join(f.get("undecided", [])) or "-"] for f in diagnosis["families"]]) + [""]
     lines += ["## Locked inputs", "", "Directive as received:", "", *fenced(directive), "",
               "Sealed INIT_LOCK:", "",
               *fenced(canonical_jcs_bytes({k: v for k, v in lock.items() if k != "directive_text"}).decode(), "json"),
@@ -131,9 +131,12 @@ def render_dossier(workspace: str | Path, db: StateDB) -> str:
     lines += ["", *_certified_section(record), ""]
     lines += ["## Pareto frontier", ""]
     if record["pareto"]:
-        lines += table(["pairs", "tool", "worst R", "steps", "peak K", "tolerance sensitivity"],
-                       [[p["n_pairs"], p["tool"], p["worst_reflectance"], p["steps"], p["t_peak_k"],
-                         p["tolerance_sensitivity"]] for p in record["pareto"]])
+        lines += ["Every row passed the full certificate; no row dominates another.", ""]
+        lines += table(["family", "parameters", "tools", "target", "worst case", "steps", "peak K", "size"],
+                       [[p["family_id"], ", ".join(f"{k}={v:.5g}" for k, v in sorted(p["parameters"].items())) or "-",
+                         p["tool"], f"{p['property']} {p['comparator']} {p['threshold']:g}", p["worst_value"], p["steps"],
+                         p["t_peak_k"],
+                         f"{p['size']:.5g} {p['size_unit']}"] for p in record["pareto"]])
     else:
         lines.append("No multi-objective frontier was requested or computed.")
     lines += ["", "## Formal refutation certificates (negative constraints only)", ""]

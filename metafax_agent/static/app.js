@@ -559,6 +559,7 @@
       card.disabled = !project.has_dossier || (kind !== "bundle" && !hasDesign);
     }
     renderApproval(project.approval);
+    renderRaiseCap(project);
     expandComposer(!run);
     setAuditPill(project.integrity === "TAMPERED" ? "tampered" : "pending");
     if (!options.keepTab && state.tab !== "dossier") selectTab("dossier");
@@ -593,7 +594,25 @@
       showRunError("This project has no checkpoint to resume.");
       return;
     }
-    await api("POST", `/api/v1/runs/${state.runId}/resume`, { budget_cap_usd: $("budget").value === "" ? null : Number($("budget").value) });
+    // A plain resume sends no cap, so the server keeps the one this run was authorized with.
+    await api("POST", `/api/v1/runs/${state.runId}/resume`, {});
+    await loadProjects();
+    await openProject(state.project.project_id);
+  }
+  function renderRaiseCap(project) {
+    const stopped = project.status === "BUDGET_EXHAUSTED_CHECKPOINTED" && project.resumable && !project.running;
+    $("raise-cap").hidden = !stopped;
+    if (!stopped) return;
+    $("raise-cap-current").textContent = F.formatUsd(project.cap_usd, { kind: "cap" });
+    $("raise-cap-input").value = "";
+  }
+  async function raiseCap() {
+    const cap = Number($("raise-cap-input").value);
+    if (!(cap > (state.project.cap_usd || 0))) {
+      showRunError(`Enter a cap above ${F.formatUsd(state.project.cap_usd, { kind: "cap" })}.`);
+      return;
+    }
+    await api("POST", `/api/v1/runs/${state.runId}/resume`, { budget_cap_usd: cap, confirm_cap_increase: true });
     await loadProjects();
     await openProject(state.project.project_id);
   }
@@ -987,6 +1006,9 @@
     $("stop-btn").addEventListener("click", () => guard(() => api("POST", `/api/v1/runs/${state.runId}/stop`, {})));
     $("resume-btn").addEventListener("click", () => guard(async () => {
       try { await resumeRun(); } catch (err) { showRunError(describe(err)); }
+    }));
+    $("raise-cap-btn").addEventListener("click", () => guard(async () => {
+      try { await raiseCap(); } catch (err) { showRunError(describe(err)); }
     }));
     $("approve-run-btn").addEventListener("click", () => guard(async () => {
       try { await approveRun(); } catch (err) { showRunError(describe(err)); }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.schemas.certificates import (
@@ -18,7 +18,13 @@ from metafax_agent.schemas.search import DirectionalSensitivity
 from metafax_agent.sim import homogenization as hom
 from metafax_agent.sim import runtime_bridge as native
 from metafax_agent.sim import tmm_affine as tmm
-from metafax_agent.sim.lattice_mechanics import MAX_SLENDERNESS, MIN_BUCKLING_MARGIN, evaluate_lattice
+from metafax_agent.sim.lattice_mechanics import (
+    MAX_SLENDERNESS,
+    MIN_BUCKLING_MARGIN,
+    SYMMETRY,
+    evaluate_lattice,
+    isotropy_eligible,
+)
 from metafax_agent.sim.process_dag import material_id
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 
@@ -27,6 +33,7 @@ TAU_QS_RESONATOR = 0.25
 MAX_CTE_STRAIN = 0.005
 SUB_BAND_NM = 4.0
 PROP_CODE = {"reflectance": "R", "transmittance": "T", "absorption": "A"}
+GAP_SAMPLES = 9
 ACOUSTIC_POINTS = 21
 
 
@@ -42,6 +49,8 @@ class PropertyResult:
     """Gate N-AFFINE first-order enclosure at the worst sample."""
     depth_used: int = 0
     at: float | None = None
+    enclosure_bound: float | None = None
+    """For an INCONCLUSIVE result: the worst bound the enclosure does give at the sampled points."""
 
     @property
     def margin_rel(self) -> float:
@@ -96,6 +105,34 @@ def _bound_violation(ir: MetaIR, name: str, bound: float, requested: float, unit
     )
 
 
+def _open_bound(samples: list[tuple[tmm.Stack, float]], code: str, at_least: bool) -> float:
+    """The worst side of the tolerance enclosure over the sample points: how far an undecided claim is from proven."""
+    worst = 1.0 if at_least else 0.0
+    lines, taylor = [], []
+    for st, nu in samples:
+        if tmm.polar_applicable(st):
+            lines.append(f"POL {st.encode()} {nu!r} {nu!r}")
+            taylor.append(False)
+        else:
+            lines.append(f"TAY {st.encode()} {nu!r} 0.0")
+            taylor.append(True)
+    for (st, _), is_taylor, line in zip(samples, taylor, native.run(lines)):
+        if line == "STRADDLE":
+            low, high = 0.0, 1.0
+        else:
+            v = [float(x) for x in line.split()]
+            if is_taylor:
+                bounds = tmm.Bounds((v[0], v[1]), (v[2], v[3]), [])
+            else:
+                bounds = tmm.Bounds((v[0], v[1]), (1 - v[1], 1 - v[0]), [])
+            if code == "A" and not is_taylor:
+                low, high = 0.0, 0.0
+            else:
+                low, high = tmm.clip_property(code, bounds)
+        worst = min(worst, low) if at_least else max(worst, high)
+    return worst
+
+
 def layer_tolerances(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[float]:
     tool: dict[int, tuple[float, float]] = {}
     for step in ir.process:
@@ -110,6 +147,27 @@ def layer_tolerances(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[float
         abs_nm, rel = tool.get(i, (0.0, 0.0))
         out.append(max(lock.tol_abs_nm, lock.tol_rel * lay.thickness_nm, lay.tol_nm, abs_nm, rel * lay.thickness_nm))
     return out
+
+
+def thickness_excess(ir: MetaIR, lock: InitLock, packs: DataPacks) -> float:
+    """Relative amount by which the thickest stack inside the tolerance box exceeds the locked total thickness."""
+    if lock.total_thickness_max_mm is None or not ir.layers:
+        return 0.0
+    worst_nm = sum(x.thickness_nm + h for x, h in zip(ir.layers, layer_tolerances(ir, lock, packs)))
+    cap_nm = lock.total_thickness_max_mm * 1e6
+    return 0.0 if worst_nm <= cap_nm * (1 + 1e-12) else worst_nm / cap_nm - 1
+
+
+def _within_thickness(report: PhysicsReport, ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
+    """Fail closed on a stack that can be thicker than the lock allows, whatever its spectrum does."""
+    excess = thickness_excess(ir, lock, packs)
+    if not excess:
+        return report
+    cap = lock.total_thickness_max_mm
+    cert = _bound_violation(
+        ir, "TOTAL_THICKNESS_CAP", cap, cap * (1 + excess), "mm",
+        f"The stack can be {cap * (1 + excess):.6g} mm thick including tolerance; the lock allows at most {cap:g} mm.")
+    return replace(report, status="REFUTED", certificate=cert)
 
 
 def optical_stack(ir: MetaIR, lock: InitLock, packs: DataPacks, wavelength_nm: float) -> tmm.Stack:
@@ -195,9 +253,14 @@ def _optical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
         if status == "CERTIFIED":
             bound = min(c.bound for c in certs) if at_least else max(c.bound for c in certs)
         nominal = (min if at_least else max)(c.nominal_worst for c in certs)
+        open_bound = None
+        if status == "INCONCLUSIVE":
+            samples = [(st_i, 1 / (a + (b - a) * i / (GAP_SAMPLES - 1)))
+                       for (a, b), st_i in zip(chunks, meta) for i in range(GAP_SAMPLES)]
+            open_bound = _open_bound(samples, code, at_least)
         results.append(PropertyResult(
             target.name, target.comparator, target.threshold, status, nominal, bound, first,
-            max(c.depth_used for c in certs), 1 / sample_nu))
+            max(c.depth_used for c in certs), 1 / sample_nu, open_bound))
         stacks.append((st, sample_nu))
         value = worst.ce_value if math.isfinite(worst.ce_value) else nominal
         sens_out = tuple(
@@ -220,7 +283,8 @@ def _optical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
                 at_wavelength=1 / worst.ce_nu, counterexample_offsets=offsets, causal_brief=brief,
                 mep=tolerance_mep(ir, target, list(worst.ce_offsets), 1 / worst.ce_nu))
     status = "REFUTED" if "REFUTED" in statuses else "INCONCLUSIVE" if "INCONCLUSIVE" in statuses else "CERTIFIED"
-    return PhysicsReport(status, tuple(results), certificate, sens_out, tuple(flags), tuple(stacks))
+    report = PhysicsReport(status, tuple(results), certificate, sens_out, tuple(flags), tuple(stacks))
+    return _within_thickness(report, ir, lock, packs)
 
 
 def acoustic_stack(ir: MetaIR, lock: InitLock, packs: DataPacks, freq_hz: float) -> tmm.Stack:
@@ -270,8 +334,12 @@ def _acoustic(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
         statuses.append(status)
         bound = (min if at_least else max)(c.bound for c in certs) if status == "CERTIFIED" else None
         nominal = (min if at_least else max)(c.nominal_worst for c in certs)
+        open_bound = None
+        if status == "INCONCLUSIVE":
+            open_bound = _open_bound([(st_i, 1.0) for st_i in sts], "A", at_least)
         results.append(PropertyResult(target.name, target.comparator, target.threshold, status, nominal, bound,
-                                      depth_used=max(c.depth_used for c in certs), at=freqs[idx]))
+                                      depth_used=max(c.depth_used for c in certs), at=freqs[idx],
+                                      enclosure_bound=open_bound))
         stacks.append((sts[idx], 1.0))
         sens = tuple(
             DirectionalSensitivity(
@@ -287,7 +355,8 @@ def _acoustic(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
                 causal_brief=f"absorption is {worst.ce_value:.3f} at {freqs[idx]:.0f} Hz; required {target.comparator} {target.threshold:g}.",
                 mep=tolerance_mep(ir, target, list(worst.ce_offsets), freqs[idx]))
     status = "REFUTED" if "REFUTED" in statuses else "INCONCLUSIVE" if "INCONCLUSIVE" in statuses else "CERTIFIED"
-    return PhysicsReport(status, tuple(results), certificate, sens, ("FREQUENCY_GRID_SAMPLED",), tuple(stacks))
+    report = PhysicsReport(status, tuple(results), certificate, sens, ("FREQUENCY_GRID_SAMPLED",), tuple(stacks))
+    return _within_thickness(report, ir, lock, packs)
 
 
 def _solid(ir: MetaIR, lock: InitLock, packs: DataPacks) -> tuple[float, float, float]:
@@ -300,6 +369,14 @@ def _solid(ir: MetaIR, lock: InitLock, packs: DataPacks) -> tuple[float, float, 
     return float(e), float(nu), float(rec["yield_mpa"]) if rec else 0.0
 
 
+def isotropic_upper(e_s: float, nu_s: float, rho: float, planar: bool) -> float:
+    """Hashin-Shtrikman upper bound on the effective modulus of an isotropic void-solid composite, in GPa."""
+    if planar:
+        return hom.planar_bounds(e_s, nu_s, rho)["E_hi"]
+    k, g = hom.bulk_shear(e_s, nu_s)
+    return hom.hashin_shtrikman(k, g, 0, 0, rho)["E_hi"]
+
+
 def _mechanical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
     lat = ir.lattice
     if lat is None:
@@ -309,7 +386,7 @@ def _mechanical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
         cert = _bound_violation(ir, "DENSITY_CEILING", lock.relative_density_max, lat.relative_density, "1",
                                 "Relative density exceeds the locked ceiling.")
         return PhysicsReport("REFUTED", certificate=cert)
-    rho_lo = lat.relative_density * (1 - lat.density_tol_rel)
+    rho_lo = lat.relative_density * (1 - max(lat.density_tol_rel, lock.tol_rel))
     nom = evaluate_lattice(lat.topology, lat.relative_density, lat.inclination_deg)
     low = evaluate_lattice(lat.topology, rho_lo, lat.inclination_deg)
     if low.slenderness > MAX_SLENDERNESS:
@@ -325,8 +402,7 @@ def _mechanical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
             raise ConfigError(f"lattices cannot certify '{target.name}'")
         scale = e_s if target.name == "e_star_gpa" else 1.0
         if lock.isotropic:
-            k, g = hom.bulk_shear(e_s, nu_s)
-            upper = hom.hashin_shtrikman(k, g, 0, 0, lat.relative_density)["E_hi"] / e_s * scale
+            upper = isotropic_upper(e_s, nu_s, lat.relative_density, lock.planar) / e_s * scale
             bound_name = "HASHIN_SHTRIKMAN_UPPER"
         else:
             upper, bound_name = lat.relative_density * scale, "VOIGT_UPPER"
@@ -337,6 +413,17 @@ def _mechanical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
             certificate = certificate or _bound_violation(
                 ir, bound_name, upper, target.threshold, "GPa" if scale != 1 else "1",
                 f"Requested stiffness exceeds the {bound_name} bound {upper:.4g} at this relative density.")
+        if lock.isotropic and not isotropy_eligible(lat.topology, lock.planar):
+            ok = False
+            certificate = certificate or _bound_violation(
+                ir, "ISOTROPY_SYMMETRY", 0.0, 1.0, "1",
+                f"{lat.topology} is a {SYMMETRY.get(lat.topology, 'DIRECTIONAL').lower()} lattice; the lock requires "
+                "isotropic stiffness.")
+        if lock.isotropic and nom.e_rel * scale > upper * (1 + 1e-12):
+            ok = False  # a closure that breaks the isotropic bound certifies nothing
+            certificate = certificate or _bound_violation(
+                ir, "HASHIN_SHTRIKMAN_INVARIANT", upper, nom.e_rel * scale, "GPa" if scale != 1 else "1",
+                f"The {lat.topology} closure predicts more than any isotropic solid of this density can reach.")
         statuses.append("CERTIFIED" if ok else "REFUTED")
         results.append(PropertyResult(target.name, target.comparator, target.threshold, statuses[-1],
                                       nom.e_rel * scale, worst if ok else None))
@@ -363,7 +450,10 @@ def _mechanical(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
     details = {"buckling_margin": nom.buckling_margin, "poisson": nom.poisson, "slenderness": nom.slenderness,
                "yield_margin": nom.yield_margin(yield_mpa, e_s) if yield_mpa else None}
     status = "REFUTED" if "REFUTED" in statuses else "CERTIFIED"
-    return PhysicsReport(status, tuple(results), certificate, sens, ("QUASI_STATIC",), details=details)
+    flags = ("QUASI_STATIC",)
+    if lock.isotropic and SYMMETRY.get(lat.topology) == "CUBIC":
+        flags += ("CUBIC_SYMMETRY_ACCEPTED_AS_ISOTROPIC",)
+    return PhysicsReport(status, tuple(results), certificate, sens, flags, details=details)
 
 
 def _thermal(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
@@ -373,9 +463,12 @@ def _thermal(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
     recs = [packs.solids.get(m) for m in lam.materials]
     if any(r is None for r in recs) or len(recs) != 2:
         raise ConfigError("thermal laminates need two materials with data-pack records")
+    if lock.total_thickness_max_mm is not None:
+        raise ConfigError("the laminate closure has no layer thicknesses, so it cannot enforce a thickness cap")
     ks = [r["k_wmk"] for r in recs]
     corners = []
-    for d in (-lam.fraction_tol, 0.0, lam.fraction_tol):
+    fraction_tol = max(lam.fraction_tol, lock.tol_rel)
+    for d in (-fraction_tol, 0.0, fraction_tol):
         f0 = min(max(lam.fractions[0] + d, 0.0), 1.0)
         corners.append(hom.laminate_conductivity(ks, [f0, 1 - f0]))
     nominal = corners[1]
@@ -406,7 +499,8 @@ def _thermal(ir: MetaIR, lock: InitLock, packs: DataPacks) -> PhysicsReport:
             ir, "CTE_MISMATCH_STRAIN", MAX_CTE_STRAIN, strain, "1",
             f"Thermal mismatch strain {strain:.4f} over {delta_t:g} K exceeds {MAX_CTE_STRAIN}.")
     status = "REFUTED" if "REFUTED" in statuses else "CERTIFIED"
-    details = {"k_par": nominal[0], "k_perp": nominal[1], "anisotropy": nominal[0] / nominal[1], "cte_strain": strain}
+    details = {"k_par": nominal[0], "k_perp": nominal[1], "anisotropy": nominal[0] / nominal[1], "cte_strain": strain,
+               "anisotropy_worst": ratio}
     return PhysicsReport(status, tuple(results), certificate, (), (), details=details)
 
 

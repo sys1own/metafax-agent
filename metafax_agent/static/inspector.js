@@ -137,7 +137,8 @@
     banner.setAttribute("data-proof", String(verdictGroup(verdict) === "INFEASIBLE_PROOF"));
     const rows = diagnosis.families.map((f) => el("li", {},
       el("span", { class: "mono", text: `${f.family_id} ${f.status} d=${F.formatGap(f.distance)}` }),
-      el("span", { text: ` \u2014 ${F.formatText(f.reasons.join(" "))}` })));
+      el("span", { text: ` \u2014 ${F.formatText(f.reasons.join(" "))}` }),
+      (f.undecided || []).length ? el("span", { text: ` Undecided: ${F.formatText(f.undecided.join(" "))}` }) : null));
     banner.replaceChildren(el("strong", { text: F.formatText(diagnosis.summary) }), el("ul", {}, ...rows));
   }
 
@@ -292,10 +293,15 @@
       $("pareto-title").textContent = "Pareto frontier: a sweep is computed for Bragg stacks only";
       return;
     }
-    $("pareto-title").textContent = "Pareto frontier: worst-case R against process steps (nominal sweep)";
+    const certified = points.every((p) => p.certified);
+    const valueOf = (p) => (certified ? p.worst_value : p.worst_reflectance);
+    const axisY = certified && points[0].property !== "reflectance" ? points[0].property : "worst-case R";
+    $("pareto-title").textContent = certified
+      ? `Pareto frontier: ${points.length} certified designs, ${axisY} against process steps`
+      : "Nominal sweep (not certified): worst-case R against process steps";
     const xs = points.map((p) => p.steps);
-    const ys = points.map((p) => p.worst_reflectance).concat(active ? [active.y] : [], threshold ? [threshold] : []);
-    const scale = axes(chart, { left: 48, right: 548, top: 24, bottom: 222 }, [Math.min(...xs) - 1, Math.max(...xs) + 1], span(ys), "process steps", "worst-case R");
+    const ys = points.map(valueOf).concat(active ? [active.y] : [], threshold ? [threshold] : []);
+    const scale = axes(chart, { left: 48, right: 548, top: 24, bottom: 222 }, [Math.min(...xs) - 1, Math.max(...xs) + 1], span(ys), "process steps", axisY);
     if (threshold) chart.append(svg("line", { class: "threshold", x1: 48, x2: 548, y1: scale.sy(threshold), y2: scale.sy(threshold) }));
     const dot = (p, cls, r, label) => {
       const circle = svg("circle", { class: cls, cx: scale.sx(p.x), cy: scale.sy(p.y), r, tabindex: "0" });
@@ -315,8 +321,11 @@
       chart.append(circle);
     };
     for (const p of [...points].sort((a, b) => Number(b.dominated) - Number(a.dominated))) {
-      dot({ x: p.steps, y: p.worst_reflectance }, p.dominated ? "pt-dom" : "pt-front", p.dominated ? 3 : 4.5,
-        `${p.n_pairs} pairs, ${p.tool}, R ${F.formatMetric(p.worst_reflectance)}, ${F.formatExact(p.t_peak_k)} K`);
+      const design = certified
+        ? `certified ${p.family_id}, ${p.n_pairs ? `${p.n_pairs} pairs, ` : ""}${p.tool}, ${p.property} ${F.formatMetric(p.worst_value)}, size ${F.formatMetric(p.size)} ${p.size_unit}`
+        : `${p.n_pairs} pairs, ${p.tool}, R ${F.formatMetric(p.worst_reflectance)}`;
+      dot({ x: p.steps, y: valueOf(p) }, p.dominated ? "pt-dom" : "pt-front", p.dominated ? 3 : 4.5,
+        `${design}, ${F.formatExact(p.t_peak_k)} K`);
     }
     if (active) dot(active, "pt-active", 5.5, `probed design, R ${F.formatMetric(active.y)}`);
   }

@@ -50,10 +50,17 @@ _CEILINGS = (
 )
 
 
-def process_ceiling(text: str) -> float | None:
-    """The tightest process temperature ceiling the directive states, or None."""
+_PART_LIMIT = (rf"(?:polymer|polyimide|layer|substrate)\b[^.;\d]{{0,30}}?(?:must not|may not|cannot|can not|should not)"
+               rf" exceed {_NUM} ?K\b")
+
+
+def process_ceiling(text: str, part_limits: bool = False) -> float | None:
+    """The tightest process temperature ceiling the directive states, or None.
+
+    `part_limits` (parser version 3) also reads a limit stated on a part the process must not overheat.
+    """
     found = []
-    for pattern in _CEILINGS:
+    for pattern in (*_CEILINGS, _PART_LIMIT) if part_limits else _CEILINGS:
         for m in re.finditer(pattern, text, re.I):
             if not re.search(r"(?:at least|above|>=|≥|minimum) ?$", text[:m.start(1)], re.I):
                 found.append(float(m.group(1)))
@@ -212,13 +219,99 @@ def band(text: str) -> tuple[float, float, str] | None:
     return None
 
 
-def tolerance(text: str) -> tuple[float, str] | None:
-    """(value, 'nm' or '%') of a fabrication tolerance, with or without a ± sign."""
+def tolerance(text: str, lengths: bool = False) -> tuple[float, str] | None:
+    """(value, 'nm' or '%') of a fabrication tolerance, with or without a ± sign.
+
+    `lengths` (parser version 3) also reads um and mm, converted to nm.
+    """
+    unit = r"(nm|um|mm|%)" if lengths else r"(nm|%)"
     for pattern in (
-        rf"(?:±|\+/-) ?{_NUM} ?(nm|%)",
-        rf"{_NUM} ?(nm|%)[- ](?:(?:per[- ]layer|thickness|fabrication|manufacturing|layer)[- ]){{0,2}}tolerance",
-        rf"tolerances? (?:(?:of|=|is|at|within) ){{1,2}}{_NUM} ?(nm|%)",
+        rf"(?:±|\+/-) ?{_NUM} ?{unit}",
+        rf"{_NUM} ?{unit}[- ](?:(?:per[- ]layer|thickness|fabrication|manufacturing|layer)[- ]){{0,2}}tolerance",
+        rf"tolerances? (?:(?:of|=|is|at|within) ){{1,2}}{_NUM} ?{unit}",
     ):
         if m := re.search(pattern, text, re.I):
-            return float(m.group(1)), m.group(2)
+            value, stated = float(m.group(1)), m.group(2).lower()
+            if stated in _NM_PER:
+                return value * _NM_PER[stated], "nm"
+            return value, stated
     return None
+
+
+# ------------------------------------------------------------------------------------------------ total thickness
+_NM_PER = {"nm": 1.0, "um": 1e3, "mm": 1e6, "cm": 1e7}
+_LEN = r"(nm|um|mm|cm)\b"
+_UPPER = (r"(?:≤|<=|<|at most|no more than|not more than|no greater than|below|under|up to|not (?:to )?exceed(?:ing)?|"
+          r"of at most|capped at|limited to|less than|thinner than)")
+_PART = r"(?!per[- ]layer|layer)"
+_THICKNESS_CAPS = (
+    rf"(?:total|overall) (?:{_PART}[\w-]+ )?thickness(?: cap| limit| budget| ceiling)?"
+    rf"(?: (?:is|must be|must stay|should be|be|remains?|stays?))?(?: of| =)?(?: {_UPPER})? ?{_NUM} ?{_LEN}",
+    rf"(?<!layer )thickness(?: (?:is|must be|must stay|should be))? ?{_UPPER} ?{_NUM} ?{_LEN}",
+    rf"(?:maximum|max\.?) (?:total |overall )?thickness(?: of| =| is)? ?{_NUM} ?{_LEN}",
+    rf"thickness (?:cap|limit|budget|ceiling)(?: of| =| is)?(?: {_UPPER})? ?{_NUM} ?{_LEN}",
+    rf"{_UPPER} ?{_NUM} ?{_LEN} (?:(?:total|overall) )?(?:thick\b|in (?:total |overall )?thickness)",
+    rf"thinner than ?{_NUM} ?{_LEN}",
+    rf"{_NUM} ?{_LEN} (?:total |overall )?thickness (?:cap|limit|budget|ceiling|maximum)",
+)
+
+
+def total_thickness_cap_mm(text: str) -> float | None:
+    """The tightest total stack thickness the directive allows, in mm, or None."""
+    found = []
+    for pattern in _THICKNESS_CAPS:
+        for m in re.finditer(pattern, text, re.I):
+            if re.search(r"(?:per[- ]layer|each layer|layer) (?:\w+ )?$", text[:m.start()], re.I):
+                continue
+            found.append(float(m.group(1)) * _NM_PER[m.group(2).lower()] * 1e-6)
+    return min(found, default=None)
+
+
+# ------------------------------------------------------------------------------------------------ incidence
+def incidence(text: str) -> float | None:
+    """The stated angle of incidence in degrees; None when the directive states none."""
+    angle = rf"{_NUM} ?(?:°|deg\b)"
+    for pattern in (
+        rf"{angle}(?: angle of)?[- ]incidence",
+        rf"{angle}[- ]?off[- ]normal",
+        rf"(?:angle of incidence|incidence(?: angle)?)(?: of| =| is| at)? ?{angle}",
+        rf"incident at (?:an angle of )?{angle}",
+    ):
+        if m := re.search(pattern, text, re.I):
+            return float(m.group(1))
+    return None
+
+
+def states_oblique_incidence(text: str) -> bool:
+    return bool(re.search(r"\b(?:oblique|grazing|non[- ]?normal|off[- ]normal|wide[- ]angle|omnidirectional)\b"
+                          r"(?!(?:[- ]\w+)? strut)", text, re.I))
+
+
+# ------------------------------------------------------------------------------------------------ unread constraints
+_AMOUNT = r"(\d+(?:\.\d+)?)"
+_QUANTITY_UNIT = (r"(?:nm|um|mm|cm|m|K|GPa|MPa|kPa|kHz|MHz|Hz|%|deg|W/mK|W/\(m[ .*·]?K\)|pairs?|layers?|periods?|"
+                  r"bilayers?|steps?)(?![A-Za-z0-9])")
+_LIMITER = (r"(?:≤|≥|<=|>=|=<|=>|<|>|at most|at least|no more than|not more than|no less than|not less than|"
+            r"no greater than|less than|more than|greater than|below|above|under|over|up to|within|"
+            r"maximum(?: of)?|minimum(?: of)?|max\.?(?: of)?|min\.?(?: of)?|not (?:to )?exceed(?:ing)?|exceed(?:ing|s)?|"
+            r"capped at|limited to|thinner than|thicker than)")
+_BOUND_NOUN = r"(?:thickness|tolerance|ceiling|cap|limit|budget|maximum|minimum)"
+_CONSTRAINTS = (
+    rf"{_LIMITER} ?(?:a |an )?{_AMOUNT} ?[- ]?{_QUANTITY_UNIT}",
+    rf"(?:±|\+/-) ?{_AMOUNT}(?: ?{_QUANTITY_UNIT})?",
+    rf"{_BOUND_NOUN}(?: (?:of|is|at|=))? ?{_AMOUNT} ?{_QUANTITY_UNIT}",
+    rf"{_AMOUNT} ?{_QUANTITY_UNIT}[- ](?:(?:total|overall|thermal|process) )?{_BOUND_NOUN}",
+    rf"{_AMOUNT} ?{_QUANTITY_UNIT} (?:or (?:less|more|below|above)|at most|at least|max\b|min\b)",
+    rf"(?:≤|≥|<=|>=) ?{_AMOUNT}",
+)
+
+
+def constraint_phrases(text: str) -> list[tuple[str, tuple[int, int]]]:
+    """(phrase, span of its number) for every quantitative limit the directive appears to state."""
+    out: dict[tuple[int, int], str] = {}
+    for pattern in _CONSTRAINTS:
+        for m in re.finditer(pattern, text, re.I):
+            span = m.span(1)
+            if span not in out or len(m.group(0)) > len(out[span]):
+                out[span] = m.group(0).strip()
+    return [(phrase, span) for span, phrase in sorted(out.items())]

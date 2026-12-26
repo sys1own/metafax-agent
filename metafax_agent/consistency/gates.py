@@ -10,8 +10,9 @@ from metafax_agent.composition.process_wiring import Quantity, WiringError, forw
 from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.schemas.metair import InitLock, MetaIR
 from metafax_agent.sim import tmm_affine as tmm
-from metafax_agent.sim.evaluate import PhysicsReport, optical_stack
+from metafax_agent.sim.evaluate import PhysicsReport, optical_stack, thickness_excess
 from metafax_agent.sim.lattice_materials import lattice_material_class, unconverted
+from metafax_agent.sim.lattice_mechanics import isotropy_eligible
 from metafax_agent.sim.process_dag import ProcessReport, material_id
 
 PHI_ACTIVE_FLOOR = 1e-6
@@ -138,6 +139,26 @@ def consistency_level(ir: MetaIR, lock: InitLock, packs: DataPacks, physics: Phy
     return (4, "consistent") if pareto_checked else (3, "frontier not re-verified")
 
 
+def _describe(gate: str, passed: bool, context: dict) -> str:
+    """What one gate established, in this project's terms. The frozen gate alone decides `passed`."""
+    zero = sorted(k for k, v in context["heterologous_fluxes"].items() if abs(v) <= 1e-7)
+    said = {
+        "Phi_lock": ("every locked threshold, tolerance and temperature ceiling is met as stated",
+                     "a locked requirement was weakened or is not met"),
+        "Phi_nonvac": ("the design has a buildable structure and the requirement is not trivially true",
+                       "the design is empty or the requirement is met by any design"),
+        "Phi_pure": ("no unapproved empirical prior is relied on", "the empirical priors have not been approved"),
+        "Phi_fid": (f"process and physics checks passed; Rust/Python parity delta {context['exact_residual']:.2e}",
+                    f"process or physics check failed, or parity delta {context['exact_residual']:.2e} is too large"),
+        "Phi_active": ("every functional layer affects the certified property", f"parts with no effect: {zero}"),
+        "Phi_epistemic": (f"proof mode {context['proof_mode']} with a sealed certificate", "no sealed bound certificate"),
+        "Phi_novel": ("the design signature is new", "the design duplicates one already certified"),
+        "Phi_nontrivial": tuple([f"achieved {context['achieved_product_flux']:.4g} against "
+                                 f"{context['native_baseline_product_flux']:.4g} for the bare substrate"] * 2),
+    }.get(gate)
+    return said[0 if passed else 1] if said else ("passed" if passed else "failed")
+
+
 def evaluate_gates(
     ir: MetaIR, lock: InitLock, packs: DataPacks, physics: PhysicsReport, process: ProcessReport, *,
     certificate_seal: str, parity_delta: float, assumptions_approved: bool, design_signature: str,
@@ -149,9 +170,14 @@ def evaluate_gates(
     achieved = physics.results[0].nominal if physics.results else 0.0
     optical_gain = lock.physics_domain == "OPTICAL" and lock.targets[0].name == "reflectance"
     h_scale = 1e9 if ir.physics_domain == "ACOUSTIC" else 1.0
+    broken = []  # locked requirements the frozen gate has no numeric slot for
+    if thickness_excess(ir, lock, packs):
+        broken.append(f"total thickness exceeds {lock.total_thickness_max_mm:g} mm")
+    if lock.isotropic and ir.lattice is not None and not isotropy_eligible(ir.lattice.topology, lock.planar):
+        broken.append(f"{ir.lattice.topology} is not isotropic")
     context = {
         # Phi_lock: thresholds, band, tolerance box and temperature ceiling are exactly the locked ones
-        "lock_mu_min": 0.0, "ver_mu_min": 0.0 if thresholds == locked else -1.0,
+        "lock_mu_min": 0.0, "ver_mu_min": 0.0 if thresholds == locked and not broken else -1.0,
         "lock_prod_min": lock.tol_abs_nm,
         "ver_prod_min": min((x.h * h_scale for st, _ in physics.stacks for x in st.layers if x.h > 0), default=lock.tol_abs_nm),
         "lock_feed_max": lock.process_t_max_k or 1e9, "ver_feed_max": process.t_peak_k if lock.process_t_max_k else 1e9,
@@ -173,10 +199,12 @@ def evaluate_gates(
     }
     report = evaluate_epistemic_gates(context)
     level, why = consistency_level(ir, lock, packs, physics, process, pareto_checked)
-    details = {r.gate: r.detail for r in report.results}
+    details = {r.gate: _describe(r.gate, r.passed, context) for r in report.results}
     if activity.inactive:
         details["Phi_active"] = f"layers with no causal effect on the observable: {activity.inactive}"
     details["consistency"] = why
+    if broken:
+        details["Phi_lock"] = "; ".join(broken)
     if activity.index_matched:
         details["Phi_active_note"] = (f"{list(activity.index_matched)} is index-matched to the substrate (no optical "
                                       "effect); retained because the lock names the layer count")

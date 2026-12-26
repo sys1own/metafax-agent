@@ -130,9 +130,13 @@ def render_block_b(branches: dict[str, Branch], ledger: RefutationLedger, assump
     return fit(lines, CAP_B)
 
 
+NOTE_CHARS = 420
+FRESH_SHOWN = 4
+
+
 def render_block_c(
     branch: Branch, target_id: str, witness: FrontierGapWitness, local: list[tuple[float, LedgerEntry]], mode: str,
-    tunable: dict[str, float], process: list[str], note: str = "",
+    tunable: dict[str, float], process: list[str], note: str = "", fresh: Iterable[str] = (),
 ) -> str:
     lines = [
         "## Active pair",
@@ -152,12 +156,15 @@ def render_block_c(
         lines.append("- none found deterministically")
     if tunable:
         lines.append("tunable parameters: " + ", ".join(f"{k}={v:g}" for k, v in sorted(tunable.items())))
+    if note:  # ahead of the neighbours, so the token cap never drops it
+        lines.append(f"Previous probe was rejected: {note[:NOTE_CHARS]}")
+    if fresh := list(fresh):
+        lines.append("## Found since this epoch began")
+        lines.extend(f"- {item}" for item in fresh[-FRESH_SHOWN:])
     if local:
         lines.append("## Nearby refuted designs")
         lines.extend(f"- rel={score:.2f} {e.certificate.causal_brief[:160]}" for score, e in local)
     lines.append(f"## Mode: {mode}. Propose one edit for this target only.")
-    if note:
-        lines.append(f"Previous probe was rejected: {note[:240]}")
     return fit(lines, CAP_C)
 
 
@@ -169,6 +176,7 @@ class ContextCompiler:
         self.block_b = state["block_b"] if state else ""
         self.epoch_start = state["epoch_start"] if state else 0
         self.rollovers = state["rollovers"] if state else 0
+        self.listed_assumptions: list[str] = state.get("listed_assumptions", []) if state else []
 
     def maybe_rollover(
         self, cycle: int, force: bool, branches: dict[str, Branch], ledger: RefutationLedger, assumptions: list[str]
@@ -176,6 +184,7 @@ class ContextCompiler:
         if self.block_b and not force and cycle - self.epoch_start < self.epoch_k:
             return False
         self.block_b = render_block_b(branches, ledger, assumptions)
+        self.listed_assumptions = list(assumptions)
         self.epoch_start = cycle
         self.rollovers += 1
         return True
@@ -190,4 +199,4 @@ class ContextCompiler:
 
     def state(self) -> dict[str, Any]:
         return {"block_b": self.block_b, "epoch_start": self.epoch_start, "rollovers": self.rollovers,
-                "prefix_blake3": self.prefix_blake3}
+                "listed_assumptions": self.listed_assumptions, "prefix_blake3": self.prefix_blake3}

@@ -26,7 +26,7 @@ SILICA = (
     "thermal process ceiling. Report the forward-reverse gap closure and the governing homogenization or buckling margin."
 )
 SILICA_HOT = SILICA.replace("500 K", "950 K")  # warm enough for the glass anneal
-WIDE_BAND = "Design a broadband sound absorber with absorption >= 0.90 across 500-2000 Hz."
+BEYOND_THE_PHASES = "Design a thermal laminate with k_par >= 300 W/mK and k_perp <= 0.5 W/mK"
 CLOSURE_EXCLUDED = (
     "Design a silica lattice with relative density 0.20, 45 degrees strut inclination, solid modulus 70 GPa and "
     "E* >= 6.2 GPa."
@@ -53,7 +53,7 @@ def seeds(directive, packs):
         ir = instantiate(entry, lock, packs)
         ev = evaluate(ir)
         levers = feedback.levers_for(ir, lock, packs, ev)
-        out[entry["family_id"]] = (ir, ev, levers, feedback.repairable(ev, levers))
+        out[entry["family_id"]] = (ir, ev, levers, feedback.repairable(ir, lock, packs, ev))
     return lock, out
 
 
@@ -231,14 +231,14 @@ def test_exclusions_that_rest_on_no_prior_finish_without_an_approval_pause(tmp_p
 
 
 def test_exclusions_that_rest_on_priors_pause_and_say_why(tmp_path):
-    outcome = pipeline(WIDE_BAND, tmp_path / "ws", approve=False)
+    outcome = pipeline(BEYOND_THE_PHASES, tmp_path / "ws", approve=False)
     assert outcome.verdict == "PAUSED_AWAITING_ASSUMPTION_APPROVAL"
     assert "exclusion rests on these priors" in outcome.record["note"]
 
 
 def test_the_api_never_reports_a_closed_gap_for_an_exhausted_run(tmp_path):
     client = make_client(tmp_path)
-    project_id, run_id = run(client, WIDE_BAND)
+    project_id, run_id = run(client, BEYOND_THE_PHASES)
     waiting = client.get(f"/api/v1/runs/{run_id}").json()
     assert waiting["approval"]["reason"]
     resumed = client.post(f"/api/v1/runs/{run_id}/approve",

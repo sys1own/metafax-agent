@@ -16,13 +16,17 @@ from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.governance.design_space import design_signature, instantiate
 from metafax_agent.schemas.metair import InitLock, MetaIR
 from metafax_agent.schemas.process_state import IntervalF64, MaterialProcessState
-from metafax_agent.sim.evaluate import PhysicsReport, evaluate_physics
+from metafax_agent.sim.evaluate import MAX_CTE_STRAIN, PhysicsReport, evaluate_physics, thickness_excess
+from metafax_agent.sim.lattice_mechanics import MIN_BUCKLING_MARGIN
 from metafax_agent.sim.parity_32pt import SplitMix64
 from metafax_agent.sim.process_dag import ProcessReport, material_id, verify_process
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 
-WEIGHTS = {"thermal": 0.22, "res": 0.16, "geo": 0.10, "chem": 0.14, "dim": 0.10, "prop": 0.16, "tol": 0.06, "int": 0.06}
-SIGMA = {"thermal": 150.0, "res": 0.5, "overhang": 15.0, "aspect": 5.0, "dim": 0.25, "prop": 0.20, "tol": 0.10}
+WEIGHTS = {"thermal": 0.22, "res": 0.16, "geo": 0.10, "chem": 0.14, "dim": 0.10, "prop": 0.16, "tol": 0.06, "int": 0.06,
+           "cte": 0.16, "aniso": 0.12, "margin": 0.12}
+"""Per-axis weights; the last three are property walls of their own, and the total is capped at 1."""
+SIGMA = {"thermal": 150.0, "res": 0.5, "overhang": 15.0, "aspect": 5.0, "dim": 0.25, "prop": 0.20, "tol": 0.10,
+         "cte": 0.5, "aniso": 0.25, "margin": 0.25}
 TAU_BRIDGE = 0.55
 F2A_TOP_ATTRACTORS = 3
 CVT_CELLS = 32
@@ -80,6 +84,8 @@ def distance_breakdown(ir: MetaIR, lock: InitLock, packs: DataPacks, process: Pr
         want = IntervalF64(lo=max(required - tol, 0.0), hi=required + tol)
         scale = 2 * want.width if want.width > 0 else required
         out["dim"] = WEIGHTS["dim"] * phi(interval_violation(have, want) / (SIGMA["dim"] * scale))
+    if excess := thickness_excess(ir, lock, packs):
+        out["dim"] = WEIGHTS["dim"] * phi(excess / SIGMA["dim"])
     worst_prop = 0.0
     for r in physics.results:
         if r.status != "CERTIFIED":
@@ -96,8 +102,23 @@ def distance_breakdown(ir: MetaIR, lock: InitLock, packs: DataPacks, process: Pr
         margin = min((r.margin_rel for r in physics.results), default=-1.0)
         if cert is not None and hasattr(cert, "counterexample_value"):
             margin = -abs(cert.threshold - cert.counterexample_value) / max(abs(cert.threshold), 1e-9)
-        shortfall = max(-margin, 0.0 if physics.status == "CERTIFIED" else 1e-3)
+        # an undecided claim is measured by how far the enclosure itself falls short, so tightening it lowers d
+        open_gaps = [max(r.threshold - r.enclosure_bound if r.comparator == ">=" else r.enclosure_bound - r.threshold, 0.0)
+                     / max(abs(r.threshold), 1e-9) for r in physics.results if r.enclosure_bound is not None]
+        shortfall = max([-margin, 1e-6 if open_gaps else 1e-3, *open_gaps])
         out["tol"] = WEIGHTS["tol"] * phi(shortfall / SIGMA["tol"])
+    details = physics.details
+    if (strain := details.get("cte_strain", 0.0)) > MAX_CTE_STRAIN:
+        out["cte"] = WEIGHTS["cte"] * phi((strain / MAX_CTE_STRAIN - 1) / SIGMA["cte"])
+    ratio, wanted = details.get("anisotropy_worst"), lock.anisotropy_ratio_min
+    if ratio is not None and wanted is not None and ratio < wanted:
+        out["aniso"] = WEIGHTS["aniso"] * phi((wanted - ratio) / max(wanted, 1e-9) / SIGMA["aniso"])
+    short = 0.0
+    for name, floor in (("buckling_margin", MIN_BUCKLING_MARGIN), ("yield_margin", 1.0)):
+        if (value := details.get(name)) is not None:
+            short = max(short, (floor - value) / floor)
+    if short > 0:
+        out["margin"] = WEIGHTS["margin"] * phi(short / SIGMA["margin"])
     substrate_hit = any(c.kind == "chemistry" and c.element_id == "substrate" for c in conflicts)
     out["int"] = WEIGHTS["int"] * (0.5 if substrate_hit else 0.0)
     return {k: v for k, v in out.items()}
@@ -262,6 +283,8 @@ class Branch:
     stale_probes: int = 0
     depth: int = 1
     tol_margin: float = -1.0
+    exclusion: str = ""
+    """The proof that removed a PRUNED_SUBSPACE family; empty for every other status."""
 
     def to_json(self) -> dict[str, Any]:
         data = {k: getattr(self, k) for k in self.__dataclass_fields__ if k != "ir"}

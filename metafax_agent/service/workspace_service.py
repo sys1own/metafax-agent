@@ -16,7 +16,7 @@ from metafax_agent.service.evidence import Evidence
 from metafax_agent.service.meter import SideMeter
 from metafax_agent.service.plan_service import PlanService, split_tags
 from metafax_agent.service.probe_service import ProbeService
-from metafax_agent.service.project_service import RESUMABLE, ProjectStore, verdict_group
+from metafax_agent.service.project_service import ProjectStore, can_resume, verdict_group
 from metafax_agent.service.run_manager import RunManager
 from metafax_agent.service.sse_v2 import EventBroker
 from metafax_agent.storage.state_db import StateDB
@@ -64,7 +64,7 @@ class WorkspaceService:
             "has_dossier": (self.store.workspace(project_id) / DOSSIER_NAME).is_file(),
             "running": running, "d_min": gap, "progress_total": progress,
             "approval": run["approval"] if run else None,
-            "resumable": meta["status"] in RESUMABLE and self.store.has_state(project_id),
+            "resumable": can_resume(meta) and self.store.has_state(project_id),
         }
 
     def summary(self, project_id: str) -> dict[str, Any]:

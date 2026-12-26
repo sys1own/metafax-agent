@@ -108,6 +108,11 @@
           </div>
         </div>
         <div id="run-error" class="run-error" role="alert" hidden></div>
+        <div id="raise-cap" class="action-row" hidden>
+          <span class="note">Stopped at its spend cap of <b id="raise-cap-current" class="mono"></b>. Resume keeps that cap. To spend more, set a new one:</span>
+          <input id="raise-cap-input" class="well-input mono" type="number" min="0" step="0.01" aria-label="New spend cap in USD" />
+          <button id="raise-cap-btn" type="button" class="btn-ghost btn-xs">Raise cap and resume</button>
+        </div>
         <div class="log-box">
           <div class="log-head">
             <span class="log-title"><i id="log-live-dot" class="live-dot" hidden></i><span class="micro-label">Processing Log</span><span id="log-count" class="count-badge mono">0 steps</span></span>

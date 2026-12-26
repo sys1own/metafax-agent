@@ -18,7 +18,7 @@ from metafax_agent.sim import homogenization as hom
 from metafax_agent.sim import runtime_bridge as native
 from metafax_agent.sim import tmm_affine as tmm
 from metafax_agent.sim.evaluate import acoustic_stack, evaluate_physics, layer_tolerances, optical_stack
-from metafax_agent.sim.lattice_mechanics import evaluate_lattice
+from metafax_agent.sim.lattice_mechanics import evaluate_lattice, isotropy_eligible
 from metafax_agent.sim.process_dag import material_id, verify_process
 
 SPECTRUM_POINTS = 61
@@ -105,7 +105,7 @@ def _sweep(ir: MetaIR, lock: InitLock, packs: DataPacks) -> dict[str, Any] | Non
         scale = e_s if absolute else 1.0
         xs = [0.02 + i * 0.01 for i in range(39)]
         k, g = hom.bulk_shear(e_s, nu)
-        if ir.lattice.topology in ("PYRAMIDAL", "REENTRANT"):  # directional: an isotropic bound would not apply
+        if not isotropy_eligible(ir.lattice.topology, planar=True):  # directional: an isotropic bound would not apply
             upper = [x * scale for x in xs]
             bound_label = "Voigt upper bound (anisotropic lattice)"
         else:

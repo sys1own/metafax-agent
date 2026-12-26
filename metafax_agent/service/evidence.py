@@ -56,6 +56,13 @@ def _json(content: str) -> dict[str, Any]:
         return json.loads(re.sub(r'(?<!\\)\\(?![\\"/])', r"\\\\", content))
 
 
+
+def _certified_point(member: dict[str, Any]) -> dict[str, Any]:
+    """One certified frontier member as the Pareto chart draws it."""
+    keys = ("family_id", "label", "tool", "n_pairs", "property", "worst_value", "steps", "t_peak_k", "size",
+            "size_unit", "certificate_seal")
+    return {"certified": True, "dominated": False, **{k: member[k] for k in keys}}
+
 class Evidence:
     def __init__(self, config: ServerConfig, store: ProjectStore, meter: SideMeter) -> None:
         self.config, self.store, self.meter = config, store, meter
@@ -225,11 +232,15 @@ class Evidence:
             packs = self.packs()
             lock = InitLock.model_validate(run["init_lock"])
             out["domain"] = lock.physics_domain
-            if lock.physics_domain == "OPTICAL" and lock.named_architecture == "bragg" and lock.band_lo is not None:
-                tools = ["PECVD_TIO2_620K", "PEALD_TIO2_343K", "IBSD_TIO2_350K"]
+            if record and record["pareto"]:
+                out["pareto"] = [_certified_point(p) for p in record["pareto"]]
+            elif lock.physics_domain == "OPTICAL" and lock.named_architecture == "bragg" and lock.band_lo is not None:
+                ceiling = lock.process_t_max_k or float("inf")
                 if any(x.material == "OPTICAL_POLYMER" for x in lock.existing_layers):
-                    tools = tools[1:]
-                out["pareto"] = bragg_grid(packs, (lock.band_lo, lock.band_hi), tools)
+                    ceiling = min(ceiling, packs.operator("PECVD_TIO2_620K").t_process_k - 1)
+                tools = [t for t in ("PECVD_TIO2_620K", "PEALD_TIO2_343K", "IBSD_TIO2_350K")
+                         if packs.operator(t).t_process_k <= ceiling]
+                out["pareto"] = bragg_grid(packs, (lock.band_lo, lock.band_hi), tools) if tools else []
             if record and record["certified"]:
                 out["process"] = process_flow(record["certified"]["ir"], packs)
                 out["certified_domain"] = certified_domain(

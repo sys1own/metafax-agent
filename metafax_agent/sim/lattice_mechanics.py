@@ -9,6 +9,26 @@ DESIGN_STRAIN = 0.01
 MIN_BUCKLING_MARGIN = 1.5
 MAX_SLENDERNESS = 0.15
 """Strut radius / length above which slender-beam closures are outside their validity range."""
+SYMMETRY = {
+    "PYRAMIDAL": "DIRECTIONAL",
+    "REENTRANT": "DIRECTIONAL",
+    "COLUMNAR": "DIRECTIONAL",
+    "OCTET": "CUBIC",
+    "GYROID_TPMS": "CUBIC",
+    "ISOTROPIC_FOAM": "ISOTROPIC",
+    "PLANAR_ISOTROPIC": "IN_PLANE_ISOTROPIC",
+}
+"""Declared elastic symmetry class of every mechanical topology."""
+
+
+def isotropy_eligible(topology: str, planar: bool = False) -> bool:
+    """Whether a topology may answer a lock that requires isotropic stiffness.
+
+    Cubic cells are admitted with a reported regime flag; a directional cell never is, and an in-plane isotropic
+    cell answers only a planar lock.
+    """
+    kind = SYMMETRY.get(topology, "DIRECTIONAL")
+    return kind in ("CUBIC", "ISOTROPIC") or (planar and kind == "IN_PLANE_ISOTROPIC")
 
 
 @dataclass(frozen=True)

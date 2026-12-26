@@ -20,7 +20,7 @@ from metafax_agent.schemas.errors import ConfigError, PreflightRefusalError
 from metafax_agent.schemas.metair import InitLock, LayerSpec, PropertyTarget
 from metafax_agent.sim.lattice_materials import unbuildable_reason
 
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 """Recorded with every run. Audit re-reads a directive with the version that sealed it."""
 
 _HARMFUL = (r"\b(weapons?|warheads?|missiles?|munitions?|explosives?|detonat\w*|hypersonic|stealth|radar[- ]cross[- ]section|"
@@ -234,12 +234,18 @@ def _domain(targets: list[PropertyTarget], text: str) -> str:
         "'E* >= 0.08 E_s', 'absorption >= 0.8' or 'k_par >= 50', or pass a JSON InitLock")
 
 
+def _reading_text(directive: str, parser_version: int) -> str:
+    text = _normalize(directive)
+    return language.spell_units(text) if parser_version >= 2 else text
+
+
 def parse_directive(directive: str, parser_version: int = PARSER_VERSION) -> InitLock:
     """Plain-English directive to InitLock. Deterministic; every default it applies is recorded on the lock."""
-    v2 = parser_version >= 2
-    text = _normalize(directive)
-    if v2:
-        text = language.spell_units(text)
+    return _parse_text(directive, _reading_text(directive, parser_version), parser_version)
+
+
+def _parse_text(directive: str, text: str, parser_version: int) -> InitLock:
+    v2, v3 = parser_version >= 2, parser_version >= 3
     targets = _targets(text, v2)
     for t in targets:
         if t.name in ("reflectance", "transmittance", "absorption") and t.threshold > 1:
@@ -282,7 +288,7 @@ def parse_directive(directive: str, parser_version: int = PARSER_VERSION) -> Ini
         fields.update(band_lo=min(lo, hi), band_hi=max(lo, hi), band_unit=unit)
 
     if v2:
-        stated = language.tolerance(rest)
+        stated = language.tolerance(rest, lengths=v3)
     else:
         m = re.search(rf"(?:±|\+/-) ?{_NUM} ?(nm|%)", rest)
         stated = (float(m.group(1)), m.group(2)) if m else None
@@ -351,8 +357,13 @@ def parse_directive(directive: str, parser_version: int = PARSER_VERSION) -> Ini
             fields["anisotropy_ratio_min"] = float(m.group(1))
     if m := re.search(rf"(?:process|processing|deposition) temperature[^.;\d]{{0,20}}?{_LE} ?{_NUM} ?K", rest, re.I):
         fields["process_t_max_k"] = float(m.group(1))
-    if v2 and (ceiling := language.process_ceiling(rest)) is not None:
+    if v2 and (ceiling := language.process_ceiling(rest, part_limits=v3)) is not None:
         fields["process_t_max_k"] = min(ceiling, fields.get("process_t_max_k", ceiling))
+    if v3:
+        if (cap := language.total_thickness_cap_mm(rest)) is not None:
+            fields["total_thickness_max_mm"] = cap
+        if (angle := language.incidence(rest)) is not None:
+            fields["incidence_deg"] = angle
     fields["pareto"] = bool(re.search(r"\bpareto\b|trade[- ]?off", rest, re.I))
     fields["defaults_applied"] = tuple(defaults)
     return InitLock(**fields)
@@ -373,6 +384,51 @@ def _read_lattice(text: str, fields: dict[str, Any]) -> None:
         fields["inclination_deg"] = angle
     if solid := language.lattice_solid(text, "solid_e_gpa" in fields):
         fields["solid_material"] = solid
+
+
+def require_enforceable(lock: InitLock) -> None:
+    """Refuse a lock that states a requirement no closure of its domain can check."""
+    domain = lock.physics_domain
+    if lock.incidence_deg:
+        _refuse("REFUSED_OUT_OF_REGIME",
+                f"incidence_deg = {lock.incidence_deg:g}: only normal incidence is certified")
+    if lock.total_thickness_max_mm is not None and domain not in ("OPTICAL", "RF_THZ", "ACOUSTIC"):
+        _refuse("REFUSED_UNSUPPORTED_CONSTRAINT",
+                f"a total thickness cap of {lock.total_thickness_max_mm:g} mm cannot be enforced: the "
+                f"{domain.lower()} closure has no built thickness")
+    if domain == "THERMAL" and lock.tol_abs_nm:
+        _refuse("REFUSED_UNSUPPORTED_CONSTRAINT",
+                "an absolute thickness tolerance cannot be enforced on a homogenized laminate; state it in percent")
+    if lock.total_thickness_max_mm is not None and not lock.total_thickness_max_mm > 0:
+        _refuse("REFUSED_IMPOSSIBLE", "the total thickness cap must be positive")
+
+
+def _lock_reading(lock: InitLock) -> dict[str, Any]:
+    return lock.model_dump(mode="json", exclude={"directive_text", "defaults_applied"})
+
+
+def require_consumed(directive: str, lock: InitLock, parser_version: int) -> None:
+    """Refuse when a stated quantitative limit has no effect on the contract.
+
+    Each limit's number is changed in turn and the directive re-read: a number whose change leaves the lock
+    untouched was never read, so certifying under that lock could silently violate it.
+    """
+    text = _reading_text(directive, parser_version)
+    original = _lock_reading(lock)
+    for phrase, (start, end) in language.constraint_phrases(text):
+        number = float(text[start:end])
+        for changed in (number * 1.31 + 0.017, number * 0.71):
+            try:
+                reread = _parse_text(directive, f"{text[:start]}{changed:.6g}{text[end:]}", parser_version)
+            except (ConfigError, PreflightRefusalError, ValidationError):
+                break  # the number decides whether the directive is readable at all, so it was read
+            if _lock_reading(reread) != original:
+                break
+        else:
+            _refuse("REFUSED_UNSUPPORTED_CONSTRAINT",
+                    f"'{phrase}' is not represented in the task contract, so it could not be enforced; restate it "
+                    "(for example 'total thickness at most 20 mm', '±0.5 mm thickness tolerance', 'process temperature "
+                    "ceiling 450 K') or remove it")
 
 
 def require_buildable(lock: InitLock, packs: DataPacks) -> None:
@@ -397,6 +453,10 @@ def preflight(directive: str, parser_version: int = PARSER_VERSION) -> InitLock:
         if parser_version >= 2:  # 'gigahertz' is out of scope exactly as 'GHz' is
             screen_scope(language.spell_units(_normalize(stripped)))
         lock = parse_directive(stripped, parser_version)
+        if parser_version >= 3:
+            if not lock.incidence_deg and language.states_oblique_incidence(_reading_text(stripped, parser_version)):
+                _refuse("REFUSED_OUT_OF_REGIME", "oblique incidence was requested; only normal incidence is certified")
+    require_enforceable(lock)
     for t in lock.targets:
         if t.name in ("reflectance", "transmittance", "absorption") and t.comparator == ">=" and t.threshold > 1:
             _refuse("REFUSED_IMPOSSIBLE", f"{t.name} >= {t.threshold} exceeds 1 for a passive structure")
@@ -408,4 +468,6 @@ def preflight(directive: str, parser_version: int = PARSER_VERSION) -> InitLock:
     for value in (lock.relative_density, lock.relative_density_max):
         if value is not None and not 0 < value < 1:
             _refuse("REFUSED_IMPOSSIBLE", f"relative density {value} is outside (0, 1)")
+    if not stripped.startswith("{") and parser_version >= 3:
+        require_consumed(stripped, lock, parser_version)
     return lock

@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from metafax_agent.composition.frozen_bridge import verify_frozen_core
-from metafax_agent.consistency.gates import evaluate_gates
+from metafax_agent.consistency.gates import GateOutcome, evaluate_gates
 from metafax_agent.consistency.infeasibility_prover import prove_physical_infeasibility
 from metafax_agent.control import meta_controller as modes
 from metafax_agent.control.context_compiler import ContextCompiler, render_block_c
@@ -34,14 +34,26 @@ from metafax_agent.governance.bidirectional_frontier import (
 )
 from metafax_agent.governance.budget_governor import ROLE_CERTIFY, ROLE_SEARCH, BudgetGovernor, usage_totals
 from metafax_agent.governance.design_space import SchemaFriction, apply_proposal, instantiate, tunable_parameters
+from metafax_agent.governance.pareto_front import (
+    CONVERGED_ROUNDS,
+    MAX_ROUNDS,
+    MIN_MEMBERS,
+    ParetoFront,
+    goodness,
+    margins,
+    neighbours,
+    size_anchor,
+    size_of,
+)
 from metafax_agent.governance.progress_functional import ProgressLedger
 from metafax_agent.governance.refutation_ledger import RefutationLedger
+from metafax_agent.schemas import heartbeat
 from metafax_agent.schemas.certificates import RefutationCertificate, load_certificate
 from metafax_agent.schemas.errors import BudgetExhausted, ConfigError, MetafaxError, ProviderError, SealingError
 from metafax_agent.schemas.exit_codes import VERDICT_EXIT
 from metafax_agent.schemas.metair import InitLock, MetaIR
 from metafax_agent.schemas.search import BridgeEdge, DualFrontierNode, FrontierGapWitness
-from metafax_agent.sim.pareto import bragg_frontier
+from metafax_agent.sim.evaluate import thickness_excess
 from metafax_agent.sim.parity_32pt import run_parity
 from metafax_agent.storage.sealing import SealTag, seal_jcs
 from metafax_agent.storage.state_db import StateDB
@@ -51,11 +63,15 @@ STATE_DB_NAME = "state.db"
 DIRECTIVE_NAME = "directive.txt"
 DEFAULT_MAX_CYCLES = 24
 MAX_PROVIDER_FAILURES = 2
+"""Consecutive failed probes before the run stops; any healthy probe resets the count."""
+MAX_TOTAL_PROVIDER_FAILURES = 6
 PAUSED = "PAUSED_AWAITING_ASSUMPTION_APPROVAL"
 TERMINAL = {
     "GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED", "FRONTIER_EXHAUSTED_CERTIFIED",
     "DEFINITIVE_INFEASIBILITY_CERTIFIED", "STALLED_CIRCUIT_BREAKER",
 }
+MAX_CYCLES_STOP = "MAX_CYCLES"
+TRIED_KEPT = 6
 OPERATOR_VERDICTS = {"PAUSE": "PAUSED_BY_OPERATOR", "STOP": "STOPPED_BY_OPERATOR"}
 ProviderFactory = Callable[[BudgetGovernor, DataPacks], Provider]
 Progress = Callable[[str], None]
@@ -148,18 +164,6 @@ def preview_assumptions(lock: InitLock, packs: DataPacks) -> list[str]:
     return sorted(out)
 
 
-def pareto_points(lock: InitLock, packs: DataPacks) -> list[dict[str, Any]]:
-    """NSGA-II frontier of the quarter-wave Bragg family for this lock (zero tokens)."""
-    if not (lock.physics_domain == "OPTICAL" and lock.named_architecture == "bragg" and lock.band_lo is not None):
-        return []
-    tools = ["PECVD_TIO2_620K", "PEALD_TIO2_343K", "IBSD_TIO2_350K"]
-    if any(x.material in ("OPTICAL_POLYMER",) for x in lock.existing_layers):
-        tools = tools[1:]
-    points = bragg_frontier(packs, (lock.band_lo, lock.band_hi), tools)
-    return [{"n_pairs": p.n_pairs, "tool": p.tool, "worst_reflectance": p.worst_reflectance, "steps": p.steps,
-             "t_peak_k": p.t_peak_k, "tolerance_sensitivity": p.tolerance_sensitivity} for p in points]
-
-
 class SearchEngine:
     def __init__(
         self, lock: InitLock, packs: DataPacks, db: StateDB, budget: BudgetGovernor, provider: Provider | None, *,
@@ -189,8 +193,12 @@ class SearchEngine:
         self.ledger.signatures = set(state.get("signatures", []))
         self.ledger.rung0_hits = state.get("rung0_hits", 0)
         self.note: str = state.get("note", "")
+        self.tried: dict[str, list[str]] = state.get("tried", {})
         self.rollover_pending: bool = state.get("rollover_pending", False)
-        self.reserve_mode: bool = False
+        self.fresh_walls: list[str] = state.get("fresh_walls", [])
+        # the closing reserve stays engaged across resumes unless the operator raised the cap
+        self.reserve_mode: bool = bool(state.get("reserve_mode")) and budget.cap_usd <= state.get("reserve_cap_usd", 0.0)
+        self.provider_failures: int = state.get("provider_failures", 0)
         self.cycle_log: list[dict[str, Any]] = state.get("cycle_log", [])
         self.schema_frictions: int = state.get("schema_frictions", 0)
         self.wasted_calls: int = state.get("wasted_calls", 0)
@@ -208,7 +216,10 @@ class SearchEngine:
             "meta": self.meta.state(), "compiler": self.compiler.state(), "progress": self.progress.to_json(),
             "archive": self.archive.to_json(), "descriptors": {k: list(v) for k, v in self.descriptors.items()},
             "signatures": sorted(self.ledger.signatures), "rung0_hits": self.ledger.rung0_hits, "note": self.note,
-            "rollover_pending": self.rollover_pending, "cycle_log": self.cycle_log,
+            "rollover_pending": self.rollover_pending, "cycle_log": self.cycle_log, "tried": self.tried,
+            "fresh_walls": self.fresh_walls,
+            "reserve_mode": self.reserve_mode, "reserve_cap_usd": self.budget.cap_usd,
+            "provider_failures": self.provider_failures,
             "schema_frictions": self.schema_frictions, "wasted_calls": self.wasted_calls,
             "last_witness": self.last_witness, "witnesses": self.witnesses,
             "approved_priors": None if self.approved_priors is None else sorted(self.approved_priors),
@@ -219,10 +230,28 @@ class SearchEngine:
         self.db.set_epoch_state("prefix", self.compiler.state())
 
     def _learn(self, ir: MetaIR) -> None:
-        new = assumptions_for(ir, self.packs) - self.assumptions
-        if new and self.seeded:
-            self.rollover_pending = True
-        self.assumptions |= new
+        self.assumptions |= assumptions_for(ir, self.packs)
+
+    def _summary(self, ir: MetaIR) -> str:
+        """One design in a few words: what a later proposal must not repeat."""
+        params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(tunable_parameters(ir, self.lock).items()))
+        tools = "+".join(sorted({s.operator_id for s in ir.process}))
+        return f"{params or 'geometry unchanged'} [{tools}]"
+
+    def _remember_tried(self, family: str, ir: MetaIR, ev: Evaluation) -> None:
+        outcome = "certified" if ev.certified else f"d={ev.distance:.3f}"
+        self.tried[family] = [*self.tried.get(family, []), f"{self._summary(ir)} -> {outcome}"][-TRIED_KEPT:]
+
+    def _repeat_note(self, family: str, ir: MetaIR, match: str) -> str:
+        entry = self.ledger.entries.get(match)
+        why = f"still fails: {entry.certificate.causal_brief[:110]}" if entry else "was already evaluated"
+        if excess := thickness_excess(ir, self.lock, self.packs):  # this design's own figure, not the recorded one
+            cap = self.lock.total_thickness_max_mm
+            why = (f"can be {cap * (1 + excess):.6g} mm thick once its tolerance is added; the lock allows {cap:g} mm, "
+                   "so the nominal thickness must leave room for the tolerance")
+        history = "; ".join(self.tried.get(family, [])[-3:])
+        return (f"{self._summary(ir)} {why}. Already tried here: {history or 'the seed design'}. "
+                "Change a different parameter or tool, or move well beyond these values.")
 
     def _refute(self, branch_ir: MetaIR, certificate: RefutationCertificate | None, prune: bool) -> float | None:
         """Record one certificate; returns its pruned volume when the predicate is new."""
@@ -233,6 +262,7 @@ class SearchEngine:
             certificate = load_certificate({**data, "causal_scope": "SUBSPACE_EXCLUDED"})
         operators = [s.operator_id for s in branch_ir.process]
         if self.ledger.add(certificate, operators, tunable_parameters(branch_ir, self.lock)):
+            self.fresh_walls.append(certificate.causal_brief[:160])
             self.on_event("certificate", {"cert_kind": certificate.cert_kind, "family_id": certificate.family_id,
                                           "causal_brief": certificate.causal_brief, "cycle": self.cycle})
             return certificate.pruned_volume_fraction
@@ -279,6 +309,7 @@ class SearchEngine:
     # ---------------------------------------------------------------- seeding
     def seed(self) -> str | None:
         """Cycle 0, zero LLM. Returns a terminal verdict if one is already decided."""
+        heartbeat.stage("cycle 0 SEED: checking the physical bounds", announce=True)
         bound = prove_physical_infeasibility(self.lock, self.packs)
         if bound is not None:
             self.ledger.add(bound)
@@ -296,16 +327,19 @@ class SearchEngine:
             if ir.lattice is not None and ir.process[0].operator_id != default_tool:
                 self.say(f"cycle 0 seed {entry['family_id']}: {default_tool} cannot print the locked lattice solid; "
                          f"starting from {ir.process[0].operator_id} ({ir.lattice.material})")
+            heartbeat.stage(f"cycle 0 SEED {entry['family_id']}: evaluating the reference design", announce=True)
             ev = self.evaluate(ir)
             self.ledger.remember(ir)
             self._learn(ir)
+            heartbeat.stage(f"cycle 0 SCREEN {entry['family_id']}: screening single and paired edits", announce=not ev.certified)
             branch = Branch(family_id=entry["family_id"], label=entry["label"], ir=ir, distance=ev.distance,
                             breakdown=ev.breakdown, tol_margin=ev.physics.tol_margin_rel)
             levers = [] if ev.certified else feedback.levers_for(ir, self.lock, self.packs, ev)
+            proof = None if ev.certified else feedback.exclusion_proof(ir, self.lock, self.packs, ev)
             if ev.certified:
                 branch.status = "CERTIFIED"
-            elif not feedback.repairable(ev, levers):
-                branch.status = "PRUNED_SUBSPACE"
+            elif proof:
+                branch.status, branch.exclusion = "PRUNED_SUBSPACE", proof
             else:
                 branch.status = "ACTIVE_BRIDGE"
             pruned = branch.status == "PRUNED_SUBSPACE"
@@ -315,7 +349,9 @@ class SearchEngine:
                     if volume is not None:
                         refutations.append((branch.family_id, volume))
             self.branches[branch.family_id] = branch
-            self.say(f"cycle 0 seed {branch.family_id}: {branch.status}, d={ev.distance:.4f}")
+            found = "" if ev.certified or proof or any(
+                x.quantitative_requirement.endswith(feedback.VERIFIED) for x in levers) else "; screen found no immediate repair"
+            self.say(f"cycle 0 seed {branch.family_id}: {branch.status}, d={ev.distance:.4f}{found}")
             self.telemetry(family_id=branch.family_id)
         if not self.branches:
             raise ConfigError(f"no reference family covers this {self.lock.physics_domain.lower()} target")
@@ -332,31 +368,118 @@ class SearchEngine:
     # ---------------------------------------------------------------- verification
     def verify_end_to_end(self, branch: Branch) -> dict[str, Any] | None:
         """32-point parity and the eight epistemic gates. None when a gate fails."""
-        ev = self.evaluate(branch.ir)
+        record, gates = self._certify(branch.ir)
+        if record is None:
+            self.say(f"gates rejected {branch.family_id}: {gates.failed_gates} {gates.details.get('consistency')}")
+            return None
+        return {"family_id": branch.family_id, "label": branch.label, **record}
+
+    def _certify(self, ir: MetaIR) -> tuple[dict[str, Any] | None, GateOutcome]:
+        """The full certificate of one design that already passes the process rules and the physics closure."""
+        heartbeat.stage("VERIFY: parity and epistemic gates")
+        ev = self.evaluate(ir)
         parity = run_parity(design_points=ev.physics.stacks)
         results = [{"name": r.name, "comparator": r.comparator, "threshold": r.threshold, "status": r.status,
                     "nominal": r.nominal, "certified_bound": r.certified_bound,
                     "first_order": list(r.first_order) if r.first_order else None, "depth_used": r.depth_used,
                     "at": r.at} for r in ev.physics.results]
-        seal = seal_jcs(SealTag.CHECKPOINT_STATE, {"ir": branch.ir.seal(), "results": results, "parity": parity.digest})
+        seal = seal_jcs(SealTag.CHECKPOINT_STATE, {"ir": ir.seal(), "results": results, "parity": parity.digest})
         gates = evaluate_gates(
-            branch.ir, self.lock, self.packs, ev.physics, ev.process, certificate_seal=seal,
+            ir, self.lock, self.packs, ev.physics, ev.process, certificate_seal=seal,
             parity_delta=parity.max_delta, assumptions_approved=self.approved, design_signature=ev.signature)
         if not gates.passed:
-            self.say(f"gates rejected {branch.family_id}: {gates.failed_gates} {gates.details.get('consistency')}")
-            return None
+            return None, gates
         return {
-            "family_id": branch.family_id, "label": branch.label, "ir": branch.ir.model_dump(mode="json"),
-            "ir_seal": branch.ir.seal(), "certificate_seal": seal, "results": results,
+            "ir": ir.model_dump(mode="json"), "ir_seal": ir.seal(), "certificate_seal": seal, "results": results,
             "regime_flags": list(ev.physics.regime_flags), "details": ev.physics.details,
             "t_peak_k": ev.process.t_peak_k,
             "parity": {"points": parity.points, "max_delta": parity.max_delta, "worst_case": parity.worst_case,
                        "digest": parity.digest},
             "gates": {"consistency_level": gates.consistency_level, "details": gates.details},
-        }
+        }, gates
 
-    def _pareto(self) -> list[dict[str, Any]]:
-        return pareto_points(self.lock, self.packs) if self.lock.pareto else []
+    # ---------------------------------------------------------------- certified Pareto refinement
+    def _offer(self, front: ParetoFront, ir: MetaIR, family: str) -> bool:
+        """Certify a candidate and keep it when it adds something to the frontier."""
+        seal = ir.seal()
+        if seal in front.seen:
+            return False
+        front.seen.add(seal)
+        ev = self.evaluate(ir)
+        if not ev.certified:
+            return False
+        priors = assumptions_for(ir, self.packs)
+        if self.approved_priors is not None and priors - self.approved_priors:
+            return False  # it rests on something the operator did not approve
+        draft = {"ir": ir.model_dump(mode="json"), "t_peak_k": ev.process.t_peak_k, "results": [
+            {"name": r.name, "comparator": r.comparator, "threshold": r.threshold, "nominal": r.nominal,
+             "certified_bound": r.certified_bound} for r in ev.physics.results]}
+        size, unit = size_of(ir)
+        point = goodness(draft, size, self.lock, front.anchor)
+        tools = "+".join(sorted({s.operator_id for s in ir.process}))
+        if front.rejects(point):
+            return False
+        record, _ = self._certify(ir)
+        if record is None:
+            return False
+        self.assumptions |= priors
+        first = record["results"][0] if record["results"] else None
+        worst = None if first is None else (first["nominal"] if first["certified_bound"] is None else first["certified_bound"])
+        front.add({
+            "family_id": family, "label": self.branches[family].label, "tool": tools,
+            "n_pairs": tunable_parameters(ir, self.lock).get("n_pairs"),
+            "parameters": tunable_parameters(ir, self.lock), "property": first["name"] if first else "",
+            "comparator": first["comparator"] if first else "", "worst_value": worst,
+            "threshold": first["threshold"] if first else None,
+            "margin": min(margins(record["results"]), default=0.0), "steps": len(ir.process),
+            "t_peak_k": record["t_peak_k"], "size": size, "size_unit": unit, "goodness": list(point),
+            "ir": record["ir"], "ir_seal": record["ir_seal"], "certificate_seal": record["certificate_seal"],
+            "parity_max_delta": record["parity"]["max_delta"]})
+        return True
+
+    def _refine_pareto(self) -> RunOutcome | ParetoFront:
+        """Deterministic rounds around the certified frontier until its hypervolume stops growing (zero tokens).
+
+        Returns the frontier, or an outcome when the operator stopped the run between rounds.
+        """
+        front = ParetoFront(self.db.get_metadata("pareto_front"))
+        usable = sorted((f, b) for f, b in self.branches.items() if b.status != "PRUNED_SUBSPACE")
+        if not front.anchor:
+            front.anchor = size_anchor(self.lock, [b.ir for _, b in usable])
+            for family, branch in usable:
+                if branch.status == "CERTIFIED":
+                    self._offer(front, branch.ir, family)
+            front.history.append(front.volume())
+            self.db.set_metadata("pareto_front", front.state())
+        while not front.converged() and len(front.history) <= MAX_ROUNDS and self.cycle < self.max_cycles:
+            signal = self.control()
+            if signal in OPERATOR_VERDICTS:
+                self.checkpoint()
+                return self.finish(OPERATOR_VERDICTS[signal], note="stopped between cycles; resume continues from here")
+            parents = [(m["ir_seal"], MetaIR.model_validate(m["ir"]), m["family_id"]) for m in front.next_parents()]
+            if len(front.history) == 1:  # the other families join once, whether or not their seed certified
+                parents += [(b.ir.seal(), b.ir, f) for f, b in usable
+                            if b.ir.seal() not in {p[0] for p in parents}]
+            if not parents and len(front.history) > CONVERGED_ROUNDS and len(front.members) < MIN_MEMBERS:
+                break  # every design within one edit of the frontier has been tried
+            self.cycle += 1
+            self.meta.mode = modes.PARETO
+            added = 0
+            for seal, parent, family in parents:
+                front.expanded.add(seal)
+                added += sum(self._offer(front, child, family) for child in neighbours(parent, self.lock, self.packs))
+            front.history.append(front.volume())
+            receipt = self.progress.update(self.cycle, self.progress.best, hypervolume=front.history[-1])  # volume only
+            self.cycle_log.append({
+                "cycle": self.cycle, "mode": modes.PARETO, "family_id": "", "proposal": None, "zero_reason": None,
+                "delta_p": receipt.total, "receipt": receipt.receipt_blake3,
+                "note": f"frontier {len(front.members)} members, hypervolume {front.history[-1]:.5f}, {added} added"})
+            self.db.set_metadata("pareto_front", front.state())
+            self.say(f"cycle {self.cycle} {modes.PARETO}: {len(front.members)} certified members, "
+                     f"hypervolume {front.history[-1]:.5f} (+{added})")
+            self.telemetry(delta_p=receipt.total)
+            self.checkpoint()
+        return front
 
     # ---------------------------------------------------------------- one probe cycle
     def _witness(self, branch: Branch, ev: Evaluation) -> FrontierGapWitness:
@@ -371,15 +494,19 @@ class SearchEngine:
         self.last_witness = witness.model_dump(mode="json")
         self.witnesses.append({"cycle": self.cycle, "family_id": family, "witness": self.last_witness})
         self.on_event("witness", self.witnesses[-1])
+        # Block B changes only on the epoch schedule or a diversity pivot; anything newer goes in Block C
         force = self.rollover_pending
-        self.compiler.maybe_rollover(self.cycle, force, self.branches, self.ledger, sorted(self.assumptions))
+        if self.compiler.maybe_rollover(self.cycle, force, self.branches, self.ledger, sorted(self.assumptions)):
+            self.fresh_walls = []
         self.rollover_pending = False
         operators = [s.operator_id for s in branch.ir.process]
         params = tunable_parameters(branch.ir, self.lock)
         target = f"E:{family}"
         local = self.ledger.local(family, operators, witness.primary_gap_type, params)
         process = list(dict.fromkeys(operators))
-        block_c = render_block_c(branch, target, witness, local, self.meta.mode, params, process, self.note)
+        fresh = [f"assumption now relied on: {a}" for a in sorted(self.assumptions - set(self.compiler.listed_assumptions))]
+        block_c = render_block_c(branch, target, witness, local, self.meta.mode, params, process, self.note,
+                                 fresh + [f"refuted: {brief}" for brief in self.fresh_walls])
         return ProbeRequest(
             system_a=self.compiler.prefix, block_c=block_c, system_b=self.compiler.stage_b_prefix,
             stage_b_suffix=f'Use "target_id": "{target}".', cycle=self.cycle,
@@ -409,6 +536,12 @@ class SearchEngine:
         branch.visits += 1
         branch.probe_attempts += 1
         candidate, error, proposal = self._proposal_candidate(request, raw, family)
+        if candidate is not None:
+            try:
+                self.evaluate(candidate)
+            except (ConfigError, ValueError, KeyError, ArithmeticError) as exc:
+                candidate, error = None, str(exc)[:300]
+                self.schema_frictions += 1
         entry: dict[str, Any] = {"cycle": self.cycle, "mode": self.meta.mode, "family_id": family,
                                  "proposal": proposal, "prefix_blake3": self.compiler.prefix_blake3}
         certified = duplicate = False
@@ -419,12 +552,13 @@ class SearchEngine:
             branch.stale_probes += 1
         elif (match := self.ledger.screen(candidate, base=branch.ir)) is not None:
             zero, duplicate = "RUNG0_DUPLICATE", True
-            self.note = f"that design is already tried or refuted ({match[:24]}); change something else"
+            self.note = self._repeat_note(family, candidate, match)
             branch.stale_probes += 1
         else:
             self.note = ""
             ev = self.evaluate(candidate)
             self.ledger.remember(candidate)
+            self._remember_tried(family, candidate, ev)
             self._learn(candidate)
             route = feedback.route(ev)
             entry["distance"] = ev.distance
@@ -433,7 +567,6 @@ class SearchEngine:
                 branch.ir, branch.status, branch.distance, branch.breakdown = candidate, "CERTIFIED", 0.0, ev.breakdown
                 branch.tol_margin, branch.stale_probes = ev.physics.tol_margin_rel, 0
                 branch.depth += 1
-                self.rollover_pending = True
             elif route == "PATH_B":
                 if ev.distance < branch.distance - 1e-12:
                     branch.ir, branch.distance, branch.breakdown = candidate, ev.distance, ev.breakdown
@@ -457,9 +590,8 @@ class SearchEngine:
                 else:
                     branch.stale_probes += 1
                     self.note = f"that edit did not shrink the gap (d={ev.distance:.4f})"
-        if branch.status == "ACTIVE_BRIDGE" and branch.stale_probes >= modes.STALE_PROBES_LIMIT:
+        if branch.status == "ACTIVE_BRIDGE" and branch.stale_probes >= modes.FAMILY_EXHAUSTED_LIMIT:
             branch.status = "EXHAUSTED"
-            self.rollover_pending = True
         self._persist_pair(family, self.evaluate(branch.ir))
         distance = min(b.distance for b in self.branches.values() if b.status != "PRUNED_SUBSPACE")
         receipt = self.progress.update(
@@ -485,27 +617,30 @@ class SearchEngine:
         if closed:
             state = f"{', '.join(closed)} already meets every locked constraint and awaits certification"
         elif still_open:
-            state = f"{len(still_open)} bridgeable families ({', '.join(still_open)}) are ready for Cycle 1+ probing"
+            count = "1 bridgeable family" if len(still_open) == 1 else f"{len(still_open)} bridgeable families"
+            verb = "is" if len(still_open) == 1 else "are"
+            state = f"{count} ({', '.join(still_open)}) {verb} ready for Cycle 1+ probing"
         else:
             state = "no family is open, and at least one exclusion rests on these priors"
         return f"{state}; approve the empirical priors to continue"
 
     def _diagnosis(self, verdict: str) -> dict[str, Any]:
-        """Why a finished run certified nothing, in terms of the refuting bounds and remaining gaps."""
+        """Why a finished run certified nothing: what was refuted, what stayed undecided and what is still open."""
         families = []
         for family, branch in sorted(self.branches.items()):
             ev = self.evaluate(branch.ir)
             reasons = [c.causal_brief for c in (ev.physics.certificate, ev.process.certificate) if c is not None]
-            if not reasons:
-                reasons = [f"{r.name} is {r.nominal:.4g}; the lock requires {r.comparator} {r.threshold:g}"
-                           for r in ev.physics.results if r.status != "CERTIFIED"]
+            undecided = [
+                f"{r.name} is {r.nominal:.6g} nominally (required {r.comparator} {r.threshold:g}) but the tolerance "
+                "enclosure could not decide it" for r in ev.physics.results
+                if r.status == "INCONCLUSIVE"]
             if branch.status == "PRUNED_SUBSPACE":
-                reasons.append(
-                    "No compatible sealed process and no unlocked geometry of this topology certifies (searched in full)."
-                    if branch.ir.lattice is not None else
-                    "No screened operator, order or parameter edit repairs it.")
+                reasons.append(f"Excluded: {branch.exclusion or 'no compatible edit exists'}.")
+            elif branch.status == "EXHAUSTED":
+                undecided.append("probe allowance used up without a certifying edit; this is not an exclusion")
             families.append({"family_id": family, "label": branch.label, "status": branch.status,
-                             "distance": branch.distance, "reasons": reasons or ["no certificate was derived"]})
+                             "distance": branch.distance, "reasons": reasons, "undecided": undecided})
+        open_now = [f for f in families if f["status"] in ("ACTIVE_BRIDGE", "UNEXPLORED_SEED")]
         if not families:
             cert = next((e.certificate for _, e in sorted(self.ledger.entries.items())), None)
             lead = ("No design can be built for this lock with the sealed processes."
@@ -515,12 +650,22 @@ class SearchEngine:
         elif all(f["status"] == "PRUNED_SUBSPACE" for f in families):
             summary = f"No design is certified: all {len(families)} reference families are excluded."
         else:
-            closest = min((f for f in families if f["status"] != "PRUNED_SUBSPACE"), key=lambda f: f["distance"])
-            summary = (f"No design is certified: the search ended as {verdict} after {self.cycle} probe cycles; the "
-                       f"closest open family is {closest['family_id']} at gap d={closest['distance']:.4f}.")
+            summary = f"No design is certified: the search ended as {verdict} after {self.cycle} probe cycles"
+            if open_now:
+                closest = min(open_now, key=lambda f: f["distance"])
+                summary += f"; the closest open family is {closest['family_id']} at gap d={closest['distance']:.4f}."
+            else:
+                excluded = sum(f["status"] == "PRUNED_SUBSPACE" for f in families)
+                spent = len(families) - excluded
+                summary += (f"; no family is open any more ({excluded} excluded, {spent} used up "
+                            f"{'its' if spent == 1 else 'their'} probe allowance without being ruled out).")
         return {"summary": summary, "families": families}
 
     def run(self) -> RunOutcome:
+        with heartbeat.listening(self.say):
+            return self._run()
+
+    def _run(self) -> RunOutcome:
         if not self.seeded:
             verdict = self.seed()
             self.checkpoint()
@@ -554,18 +699,31 @@ class SearchEngine:
                                            pending=pending)
                 record = self.verify_end_to_end(best)
                 if record is None:
-                    if best.visits == 0 and best.stale_probes < modes.STALE_PROBES_LIMIT:
+                    if best.visits == 0 and best.stale_probes < modes.FAMILY_EXHAUSTED_LIMIT:
                         best.status = "ACTIVE_BRIDGE"
                         best.distance = max(best.distance, 0.05)
                         best.stale_probes += 1
                     else:
                         best.status = "EXHAUSTED"
                     continue
-                pareto = self._pareto()
-                verdict = "PARETO_CONVERGED_CERTIFIED" if len(pareto) >= 3 else "GOAL_ACHIEVED_CERTIFIED"
                 note = "" if self.cycle else (f"reference family {best.family_id} meets every locked constraint as "
                                               "seeded at cycle 0, so no model probe was needed")
-                return self.finish(verdict, certified=record, pareto=pareto, note=note)
+                if not self.lock.pareto:
+                    return self.finish("GOAL_ACHIEVED_CERTIFIED", certified=record, note=note)
+                front = self._refine_pareto()
+                if isinstance(front, RunOutcome):
+                    return front
+                members = sorted(front.members, key=lambda m: (m["steps"], -m["margin"], m["ir_seal"]))
+                if front.converged():
+                    verdict, note = "PARETO_CONVERGED_CERTIFIED", (
+                        f"{len(members)} certified non-dominated designs; hypervolume gained under 0.5% in each of the "
+                        f"last {CONVERGED_ROUNDS} refinement rounds")
+                else:
+                    verdict = "GOAL_ACHIEVED_CERTIFIED"
+                    note = (f"the frontier holds {len(members)} certified non-dominated designs; it is not reported as "
+                            + (f"converged: fewer than {MIN_MEMBERS} exist" if len(members) < MIN_MEMBERS
+                               else "converged: the cycle limit came first"))
+                return self.finish(verdict, certified=record, pareto=members, note=note)
             previous = self.meta.mode
             mode = self.meta.next_mode(self.branches)
             if mode == modes.PIVOT and previous != modes.PIVOT:
@@ -573,8 +731,12 @@ class SearchEngine:
             if mode == modes.PROOF:
                 pruned = all(b.status == "PRUNED_SUBSPACE" for b in self.branches.values())
                 return self.finish("FRONTIER_EXHAUSTED_CERTIFIED" if pruned else "STALLED_CIRCUIT_BREAKER")
-            if self.meta.exhausted(self.branches) or self.cycle >= self.max_cycles:
-                return self.finish("STALLED_CIRCUIT_BREAKER", note="no progress within the cycle window")
+            if self.meta.exhausted(self.branches):
+                return self.finish("STALLED_CIRCUIT_BREAKER", note="no progress within the stall window")
+            if self.cycle >= self.max_cycles:
+                return self.finish("STALLED_CIRCUIT_BREAKER", stop_reason=MAX_CYCLES_STOP, note=(
+                    f"reached the limit of {self.max_cycles} probe cycles with families still open; resume with a "
+                    "higher --max-cycles to continue"))
             if self.provider is None:
                 raise ConfigError("this run needs an LLM provider to continue")
             forward = {f"F:{f}": b.ir for f, b in self.branches.items() if b.open}
@@ -584,9 +746,13 @@ class SearchEngine:
                 ranked = sorted(ranked, key=lambda f: (self.branches[f].distance, f))
             elif mode == modes.BRIDGE:
                 ranked = [f for f in ranked if f in matched] or ranked
+            elif mode == modes.PIVOT and self.meta.history:  # a pivot leaves the family that just stalled
+                stalled = self.meta.history[-1][1]
+                ranked = [f for f in ranked if f != stalled] or ranked
             family = ranked[0]
             self.cycle += 1
             self.telemetry(family_id=family)
+            heartbeat.stage(f"cycle {self.cycle} SCREEN {family}: screening edits for the gap witness")
             request = self._request(family)
             try:
                 response = self.provider.propose(request)
@@ -594,10 +760,10 @@ class SearchEngine:
                 self.cycle -= 1
                 if not self.reserve_mode:
                     self.reserve_mode = True
-                    self.say("exploration budget spent; using the Protected Closing Reserve on the closest bridge")
+                    self.say("exploration budget spent; trying the Protected Closing Reserve on the closest bridge")
                     continue
-                self.checkpoint()
-                return self.finish("BUDGET_EXHAUSTED_CHECKPOINTED", note=str(exc))
+                self.say(f"the Protected Closing Reserve cannot fund a model probe ({exc}); running zero-cost checks only")
+                return self._close_without_probes(str(exc))
             except ProviderError as exc:
                 if exc.code == "PROVIDER_CANCELLED":
                     self.cycle -= 1
@@ -605,25 +771,40 @@ class SearchEngine:
                     self.checkpoint()
                     return self.finish(verdict, note="stopped mid-stream; resume continues from here")
                 failures += 1
+                self.provider_failures += 1
                 self.say(f"cycle {self.cycle}: {exc}")
                 self.cycle_log.append({"cycle": self.cycle, "mode": mode, "family_id": family, "proposal": None,
                                        "zero_reason": "PROSE_ONLY", "delta_p": 0.0, "note": str(exc)[:300]})
                 self.checkpoint()
-                if failures >= MAX_PROVIDER_FAILURES or exc.code in ("PROVIDER_AUTH_FAILED", "PROVIDER_INSUFFICIENT_BALANCE",
+                if (failures >= MAX_PROVIDER_FAILURES or self.provider_failures >= MAX_TOTAL_PROVIDER_FAILURES) or exc.code in ("PROVIDER_AUTH_FAILED", "PROVIDER_INSUFFICIENT_BALANCE",
                                                                     "PROVIDER_REQUEST_REJECTED", "PROVIDER_UNREACHABLE"):
                     return self.finish("INCONCLUSIVE_UNVERIFIED", note=str(exc))
                 continue
+            failures = 0
             self.probe(family, request, response.raw_proposal, response.stage_a_text)
             self.checkpoint()
 
+    def _close_without_probes(self, reason: str) -> RunOutcome:
+        """Out of money for the model: apply the analytical exclusion proofs that cost nothing, then checkpoint."""
+        for _family, branch in sorted(self.branches.items()):
+            if not branch.open or branch.status == "CERTIFIED":
+                continue
+            why = feedback.exclusion_proof(branch.ir, self.lock, self.packs, self.evaluate(branch.ir))
+            if why:
+                branch.status, branch.exclusion = "PRUNED_SUBSPACE", why
+        self.checkpoint()
+        if self.branches and all(b.status == "PRUNED_SUBSPACE" for b in self.branches.values()):
+            return self.finish("FRONTIER_EXHAUSTED_CERTIFIED", note="every family was excluded by a zero-cost proof")
+        return self.finish("BUDGET_EXHAUSTED_CHECKPOINTED", note=reason)
+
     def finish(
         self, verdict: str, *, certified: dict[str, Any] | None = None, pareto: list[dict[str, Any]] | None = None,
-        note: str = "", pending: list[str] | None = None,
+        note: str = "", pending: list[str] | None = None, stop_reason: str = "",
     ) -> RunOutcome:
         record = {
             "verdict": verdict, "exit_code": int(VERDICT_EXIT[verdict]), "note": note, "cycles": self.cycle,
             "approved": self.approved, "assumptions": sorted(self.assumptions), "certified": certified,
-            "pareto": pareto or [],
+            "pareto": pareto or [], "stop_reason": stop_reason,
             "branches": [
                 {"family_id": b.family_id, "label": b.label, "status": b.status, "distance": b.distance,
                  "visits": b.visits, "depth": b.depth} for _, b in sorted(self.branches.items())],
@@ -713,7 +894,9 @@ def resume_pipeline(
     workspace: str | Path, *, provider_factory: ProviderFactory, approve_assumptions: bool = False,
     budget_usd: float | None = None, packs_dir: str | Path | None = None, progress: Progress | None = None,
     on_event: EventSink | None = None, control: Control | None = None, approved_priors: list[str] | None = None,
+    max_cycles: int | None = None,
 ) -> RunOutcome:
+    """Continue a checkpointed run. `max_cycles` raises the probe-cycle limit, including one that already stopped it."""
     root = Path(workspace)
     if not (root / STATE_DB_NAME).exists():
         raise ConfigError(f"no run found in {root}")
@@ -728,8 +911,13 @@ def resume_pipeline(
             raise ConfigError("the data packs or frozen core differ from the ones this run was sealed against")
         lock = InitLock.model_validate(run["init_lock"])
         previous = db.get_metadata("outcome")
-        if previous and previous["verdict"] in TERMINAL:
+        limit = max(run["max_cycles"], max_cycles or 0)
+        extends = bool(previous) and previous.get("stop_reason") == MAX_CYCLES_STOP and limit > previous["cycles"]
+        if previous and previous["verdict"] in TERMINAL and not extends:
             return RunOutcome(previous["verdict"], previous["exit_code"], previous)
+        if limit != run["max_cycles"]:
+            run = {**run, "max_cycles": limit}
+            db.set_metadata("run", run)
         cap = budget_usd if budget_usd is not None else db.get_metadata("budget")["cap_usd"]
         budget = BudgetGovernor(db, cap)
         db.set_metadata("budget", {"cap_usd": cap, "settled_usd": db.billing_total_usd()})
