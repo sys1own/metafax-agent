@@ -378,12 +378,29 @@ def _parse_text(directive: str, text: str, parser_version: int) -> InitLock:
         if polymer:
             material = "POLYIMIDE_PI2611" if polymer.group(1).lower() == "polyimide" else "OPTICAL_POLYMER"
             thickness = re.search(rf"{_NUM} ?nm(?:[- ]thick)? [^.;]{{0,30}}?(?:polymer|polyimide)", rest, re.I)
-            if thickness is None:
-                defaults.append("polymer_thickness_nm=500")
             existing = re.search(r"pre[- ]?existing|already|carrying|pre[- ]?deposited|pre[- ]?coated|existing", rest, re.I)
+            capped = (not existing) and bool(re.search(
+                r"\b(?:capped with|overcoat(?:ed)?|top[- ]?coat(?:ed)?|protective top|cap layer|capping layer)\b",
+                rest, re.I,
+            ))
+            if existing:
+                role = "EXISTING"
+                default_nm = 500.0
+                if thickness is None:
+                    defaults.append("polymer_thickness_nm=500")
+            elif capped:
+                role = "CAP"
+                default_nm = 200.0
+                if thickness is None:
+                    defaults.append("polymer_cap_thickness_nm=tunable(init=200)")
+            else:
+                role = "FUNCTIONAL"
+                default_nm = 500.0
+                if thickness is None:
+                    defaults.append("polymer_thickness_nm=500")
             fields["existing_layers"] = (LayerSpec(
-                material=material, thickness_nm=float(thickness.group(1)) if thickness else 500.0,
-                role="EXISTING" if existing else "FUNCTIONAL"),)
+                material=material, thickness_nm=float(thickness.group(1)) if thickness else default_nm,
+                role=role),)
         for tool in ("PECVD", "PEALD", "IBSD"):
             if re.search(rf"\b{tool}\b", rest):
                 fields["default_toolchain"] = tool

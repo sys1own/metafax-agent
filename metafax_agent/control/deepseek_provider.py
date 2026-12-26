@@ -357,16 +357,23 @@ class DeepSeekProvider:
         finally:
             self.budget.release(hold, reason=f"{label}_closed")
 
-    def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse:
+    def repair(
+        self, request: ProbeRequest, bad: str, error: str, *, attempt: int = 1,
+        history: list[tuple[str, str]] | None = None,
+    ) -> ProbeResponse:
         fast = self.pricing.roles["fast"]
-        messages = [
-            {"role": "system", "content": request.system_b},
-            {"role": "user", "content": f"Your JSON was rejected: {error[:300]}\nRejected JSON:\n{bad[:600]}\n"
-                                        f"{request.stage_b_suffix}\nReturn a corrected JSON object only."},
+        attempts = list(history) if history else [(bad, error)]
+        blocks = [
+            f"Attempt {idx} rejected: {err[:300]}\nRejected JSON:\n{raw_j[:500]}"
+            for idx, (raw_j, err) in enumerate(attempts, start=1)
         ]
-        hold = self._hold(request, self._worst(fast, messages, REPAIR_MAX_TOKENS), f"{fast}:repair")
+        user_msg = ("\n\n".join(blocks)
+                    + f"\n\n{request.stage_b_suffix}\n"
+                    + "Do NOT repeat any rejected JSON above. Return a corrected JSON object only.")
+        messages = [{"role": "system", "content": request.system_b}, {"role": "user", "content": user_msg}]
+        hold = self._hold(request, self._worst(fast, messages, REPAIR_MAX_TOKENS), f"{fast}:repair_{attempt}")
         try:
-            raw, usage = self._call(request, "repair", fast, messages, REPAIR_MAX_TOKENS, True, hold)
+            raw, usage = self._call(request, f"repair_{attempt}", fast, messages, REPAIR_MAX_TOKENS, True, hold)
         finally:
             self.budget.release(hold, reason="repair_closed")
         return ProbeResponse("", raw, (usage,))
@@ -392,5 +399,8 @@ class LazyDeepSeek:
     def propose(self, request: ProbeRequest) -> ProbeResponse:
         return self._get().propose(request)
 
-    def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse:
-        return self._get().repair(request, bad, error)
+    def repair(
+        self, request: ProbeRequest, bad: str, error: str, *, attempt: int = 1,
+        history: list[tuple[str, str]] | None = None,
+    ) -> ProbeResponse:
+        return self._get().repair(request, bad, error, attempt=attempt, history=history)

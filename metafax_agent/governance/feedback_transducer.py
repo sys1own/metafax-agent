@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.governance.bidirectional_frontier import TAU_BRIDGE, Branch, Evaluation
+from metafax_agent.governance.continuous_optimizer import optimize_optical_stack
 from metafax_agent.governance.design_space import (
     DEPOSITS,
     SchemaFriction,
@@ -158,6 +159,7 @@ def process_levers(ir: MetaIR, lock: InitLock, packs: DataPacks) -> list[Candida
 _REACH_CACHE: dict[tuple[str, str, str], CandidateBridgeLever | None] = {}
 _JOINT_CACHE: dict[tuple[str, str, str], list[CandidateBridgeLever]] = {}
 _LATTICE_CACHE: dict[tuple[str, str, str], tuple[CandidateBridgeLever, ...] | None] = {}
+_LEVERS_CACHE: dict[tuple[str, str, str], tuple[CandidateBridgeLever, ...]] = {}
 
 
 def _smallest(passes: Callable[[float], bool], lo: float, hi: float) -> float | None:
@@ -412,20 +414,27 @@ def _meets_nominally(rows: list[tuple[float, float]], lock: InitLock) -> bool:
 
 
 def _joint_search(ir: MetaIR, lock: InitLock, packs: DataPacks) -> tuple[dict[str, float], MetaIR] | None:
-    """A certifying pair count and uniform thickness scale, moved together (zero tokens).
+    """A certifying pair count and uniform/non-periodic thickness move, searched together (zero tokens).
 
-    Changing the pair count alone or the scale alone misses stacks whose stop band must both widen and move.
-    Candidates are pre-screened on the nominal spectrum, then only the survivors are certified.
+    For antireflection / upper-bound reflectance or transmittance targets, runs the deterministic bounded
+    continuous optimizer first. For periodic Bragg mirrors, pre-screens pair counts and uniform scales on
+    the nominal spectrum, then certifies survivors via exact affine TMM.
     """
     tunable = tunable_parameters(ir, lock)
     if not ir.layers or ir.physics_domain not in ("OPTICAL", "RF_THZ") or "d_H_nm" not in tunable or lock.band_lo is None:
         return None
     if any(t.name not in ("reflectance", "transmittance", "absorption") for t in lock.targets):
         return None
+    is_ar = any((t.name == "reflectance" and t.comparator == "<=") or (t.name == "transmittance" and t.comparator == ">=")
+                for t in lock.targets)
+    if is_ar:
+        if (opt := optimize_optical_stack(ir, lock, packs)) is not None:
+            return opt
     lo, hi = lock.band_lo, lock.band_hi or lock.band_lo
     lams = [lo + (hi - lo) * i / (JOINT_SAMPLES - 1) for i in range(JOINT_SAMPLES)] if hi > lo else [lo]
     current = int(tunable.get("n_pairs", 0))
-    counts = sorted(range(1, 31), key=lambda n: (n < current, abs(n - current))) if current else [0]
+    max_pairs = 6 if is_ar else 30
+    counts = sorted(range(1, max_pairs + 1), key=lambda n: (n < current, abs(n - current))) if current else [0]
     tried = 0
     for pairs in counts:
         batch: list[tuple[dict[str, float], MetaIR]] = []
@@ -440,6 +449,8 @@ def _joint_search(ir: MetaIR, lock: InitLock, packs: DataPacks) -> tuple[dict[st
                 batch.append((move, apply_proposal(ir, _probe("TUNE_UNIT_CELL_PARAMS", parameter_deltas=move), lock, packs)))
             except (SchemaFriction, ValidationError):
                 continue
+        if not batch:
+            continue
         lines = [f"NOM {optical_stack(edited, lock, packs, lam).encode()} {1 / lam!r}"
                  for _, edited in batch for lam in lams]
         values = [tuple(float(v) for v in line.split()) for line in native.run(lines)]
@@ -586,24 +597,29 @@ def tolerance_operator_levers(ir: MetaIR, lock: InitLock, packs: DataPacks, eval
 
 
 def levers_for(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> list[CandidateBridgeLever]:
+    key = (ir.seal(), lock.seal(), packs.lock_digest)
+    if key in _LEVERS_CACHE:
+        return list(_LEVERS_CACHE[key])
     proc = process_levers(ir, lock, packs)
     if ir.lattice is not None:
         if evaluation.certified:
+            _LEVERS_CACHE[key] = ()
             return []
         reach = lattice_reach(ir, lock, packs)
         if reach is None:
+            _LEVERS_CACHE[key] = ()
             return []  # proven: no compatible process and geometry of this topology certifies
-        if proc and evaluation.physics.status == "CERTIFIED":
-            return [*proc, *reach]
-        return list(reach)
+        out = [*proc, *reach] if (proc and evaluation.physics.status == "CERTIFIED") else list(reach)
+        _LEVERS_CACHE[key] = tuple(out)
+        return out
     param = parameter_levers(ir, lock, packs, evaluation)
     if evaluation.physics.status != "CERTIFIED" and not any(
             x.quantitative_requirement.endswith(VERIFIED) for x in param):
         param = joint_levers(ir, lock, packs) or param
     tol = tolerance_operator_levers(ir, lock, packs, evaluation)
-    if evaluation.physics.status == "INCONCLUSIVE" and tol:
-        return proc + tol + param
-    return proc + param + tol
+    out = (proc + tol + param) if (evaluation.physics.status == "INCONCLUSIVE" and tol) else (proc + param + tol)
+    _LEVERS_CACHE[key] = tuple(out)
+    return out
 
 
 def _laminate_exclusion(ir: MetaIR, lock: InitLock, packs: DataPacks) -> str | None:
@@ -663,6 +679,29 @@ def _undepositable(ir: MetaIR, lock: InitLock, packs: DataPacks) -> str | None:
     return None
 
 
+def _unrepairable_chemistry(ir: MetaIR, lock: InitLock, packs: DataPacks) -> str | None:
+    """A chemical-etch conflict on a locked-material or AR task with no clearing etchant or passivation in the pack."""
+    is_ar = any((t.name == "reflectance" and t.comparator == "<=") or (t.name == "transmittance" and t.comparator == ">=")
+                for t in lock.targets)
+    if not (lock.stack_materials or is_ar):
+        return None
+    conflicts = find_conflicts(ir, packs, process_t_max_k=lock.process_t_max_k)
+    chem = [c for c in conflicts if c.kind == "chemistry"]
+    if not chem:
+        return None
+    for o in packs.operators.values():
+        if o.op_class in ("ETCH", "RELEASE") and _clears(
+                ir, lock, packs, _probe("SUBSTITUTE_OPERATOR", new_operator_ids=(o.operator_id,)), "chemistry"):
+            return None
+    for mat in ("Al2O3", "SiO2", "TiO2"):
+        op = next((o.operator_id for o in sorted(packs.operators.values(), key=lambda o: o.t_process_k)
+                   if o.deposits_material == mat and o.conformal), None)
+        if op and _clears(ir, lock, packs, _probe("INSERT_PROCESS_BRIDGE", new_operator_ids=(op,)), "chemistry"):
+            return None
+    return (f"no sealed-pack selective etchant or passivation barrier resolves {chem[0].operator_id} "
+            f"attacking {chem[0].material}")
+
+
 def exclusion_proof(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Evaluation) -> str | None:
     """Why no edit inside this family can certify, or None when that is not proven.
 
@@ -680,6 +719,8 @@ def exclusion_proof(ir: MetaIR, lock: InitLock, packs: DataPacks, evaluation: Ev
             return "no compatible sealed process prints a certifying geometry of this topology (searched in full)"
         return None
     if reason := _undepositable(ir, lock, packs):
+        return reason
+    if reason := _unrepairable_chemistry(ir, lock, packs):
         return reason
     if ir.laminate is not None:
         return _laminate_exclusion(ir, lock, packs)

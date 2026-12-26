@@ -13,6 +13,7 @@ from typing import Any
 
 from metafax_agent.data_packs.loader import DataPacks
 from metafax_agent.governance.bidirectional_frontier import Branch
+from metafax_agent.governance.design_space import domain_materials, locked_materials
 from metafax_agent.governance.refutation_ledger import LedgerEntry, RefutationLedger
 from metafax_agent.schemas.metair import InitLock
 from metafax_agent.schemas.search import FrontierGapWitness
@@ -41,25 +42,41 @@ def fit(lines: Iterable[str], cap: int) -> str:
     return "\n".join(out)
 
 
-def _operator_table(lock: InitLock, packs: DataPacks) -> list[str]:
+def _domain_operators(lock: InitLock, packs: DataPacks) -> list[tuple[str, Any]]:
     classes = {
         "OPTICAL": ("DEPOSITION", "COATING", "ETCH", "RELEASE"), "MECHANICAL": ("PATTERNING", "DEPOSITION"),
         "ACOUSTIC": ("PATTERNING",), "THERMAL": ("DEPOSITION", "COATING"),
     }.get(lock.physics_domain, ("DEPOSITION", "PATTERNING"))
+    allowed_mats = domain_materials(lock.physics_domain, packs)
+    out = []
+    for oid, op in sorted(packs.operators.items()):
+        if op.op_class not in classes:
+            continue
+        if op.deposits_material is not None and op.deposits_material not in allowed_mats:
+            continue
+        out.append((oid, op))
+    return out
+
+
+def _operator_table(lock: InitLock, packs: DataPacks) -> list[str]:
     rows = ["| operator_id | class | deposits | T_process K | d_min nm | overhang deg | tol nm | etchants |",
             "|---|---|---|---|---|---|---|---|"]
-    for oid, op in sorted(packs.operators.items()):
-        if op.op_class in classes:
-            tol = op.thickness_tol_nm or op.feature_tol_nm
-            rows.append(f"| {oid} | {op.op_class} | {op.deposits_material or '-'} | {op.t_process_k:g} | "
-                        f"{'-' if op.d_min_nm is None else f'{op.d_min_nm:g}'} | "
-                        f"{'-' if op.overhang_deg is None else f'{op.overhang_deg:g}'} | {tol:g} | "
-                        f"{','.join(op.etchants) or '-'} |")
+    for oid, op in _domain_operators(lock, packs):
+        tol = op.thickness_tol_nm or op.feature_tol_nm
+        rows.append(f"| {oid} | {op.op_class} | {op.deposits_material or '-'} | {op.t_process_k:g} | "
+                    f"{'-' if op.d_min_nm is None else f'{op.d_min_nm:g}'} | "
+                    f"{'-' if op.overhang_deg is None else f'{op.overhang_deg:g}'} | {tol:g} | "
+                    f"{','.join(op.etchants) or '-'} |")
     return rows
 
 
 def render_block_a(lock: InitLock, packs: DataPacks) -> str:
     contract = lock.model_dump(mode="json", exclude={"directive_text"}, exclude_defaults=True)
+    dom_mats = domain_materials(lock.physics_domain, packs)
+    solid_list = [f"{m}={r['t_ceiling_k']:g}" for m, r in sorted(packs.solids.items()) if m in dom_mats]
+    locked = sorted(locked_materials(lock))
+    lock_note = (f"- Locked materials ({', '.join(locked)}) CANNOT be substituted via SWAP_SINGLE_MATERIAL."
+                 if locked else "- Locked materials, pair counts and dimensions cannot be changed.")
     lines = [
         "# Metafax-Arch narrow probe contract",
         "You extend a verified dual-frontier search for a civilian architected metamaterial. You never certify anything: "
@@ -68,42 +85,48 @@ def render_block_a(lock: InitLock, packs: DataPacks) -> str:
         "## 1. Sealed task contract (INIT_LOCK, immutable)",
         canonical_jcs_bytes(contract).decode("utf-8"),
         "",
-        "## 2. Allow-listed materials (solid T ceiling in K)",
-        ", ".join(f"{m}={r['t_ceiling_k']:g}" for m, r in sorted(packs.solids.items())),
+        f"## 2. Allow-listed {lock.physics_domain} materials (solid T ceiling in K)",
+        ", ".join(solid_list) if solid_list else ", ".join(sorted(dom_mats)),
         "",
-        "## 3. Allow-listed process operators",
+        f"## 3. Allow-listed {lock.physics_domain} process operators",
         *_operator_table(lock, packs),
         "",
         "## 4. Rules",
         "- A step must not run hotter than the lowest T ceiling of any material already on the part.",
         "- Etchants must not reach exposed, non-sacrificial, unpassivated material.",
         "- Layers are deposited bottom-up; INVERT_PROCESS_ORDER moves a coating from under the stack to the top.",
-        "- Locked materials, pair counts and dimensions cannot be changed. Never restate a refuted design.",
+        lock_note,
+        "- Never restate a refuted design or repeat an operator already active on that step.",
         "- Edit operations: SUBSTITUTE_OPERATOR (new_operator_ids, at most 2, replace steps that deposit the same "
-        "material), INSERT_PROCESS_BRIDGE (new_operator_ids), INVERT_PROCESS_ORDER (order_swap_pair: two operator ids), "
-        "SWAP_SINGLE_MATERIAL (material_substitutions, 1), TUNE_UNIT_CELL_PARAMS (parameter_deltas, additive, at most 3), "
-        "TEST_VALIDITY_BOUNDARY.",
+        "material with a DIFFERENT operator), INSERT_PROCESS_BRIDGE (new_operator_ids, only for conformal passivation "
+        "before an etch step or on a lattice), INVERT_PROCESS_ORDER (order_swap_pair: two operator ids), "
+        "SWAP_SINGLE_MATERIAL (material_substitutions, 1, unlocked materials only), TUNE_UNIT_CELL_PARAMS "
+        "(parameter_deltas, additive, at most 10), TEST_VALIDITY_BOUNDARY.",
+        "- Keep internal reasoning brief and direct; when a verified lever is listed in Block C, select it directly "
+        "without re-deriving equations from scratch.",
         "- Answer in at most 150 words: name the edit operation, its exact values and the gap axis it closes.",
     ]
     return fit(lines, CAP_A)
 
 
 def render_stage_b_prefix(lock: InitLock, packs: DataPacks) -> str:
-    materials = sorted(set(packs.solids) | set(packs.optical) | set(packs.jca))
+    dom_ops = [oid for oid, _ in _domain_operators(lock, packs)]
+    dom_mats = sorted(domain_materials(lock.physics_domain, packs))
     lines = [
         "Project the analysis into ONE JSON object with exactly these keys (omit unused optional keys):",
         '{"proposal_id": str<=64, "target_kind": "BRIDGE_EDGE", "target_id": str, "edit_operation": '
         '"INSERT_PROCESS_BRIDGE|SUBSTITUTE_OPERATOR|INVERT_PROCESS_ORDER|SWAP_SINGLE_MATERIAL|TUNE_UNIT_CELL_PARAMS|'
         'TEST_VALIDITY_BOUNDARY", "new_operator_ids": [str] (<=2), "material_substitutions": {old: new} (<=1), '
-        '"parameter_deltas": {name: additive_number} (<=3), "order_swap_pair": [operator_id, operator_id], '
+        '"parameter_deltas": {name: additive_number} (<=10), "order_swap_pair": [operator_id, operator_id], '
         '"expected_gap_axis_closed": "THERMAL_CEILING_GAP|FEATURE_RESOLUTION_GAP|MATERIAL_INTERFACE_GAP|'
         'EFFECTIVE_PROPERTY_GAP|TOLERANCE_MARGIN_GAP|REGIME_VALIDITY_GAP", "falsifiable_prediction": one sentence of at most 200 characters, '
         '"assumptions_invoked": [str]}',
         "Use only identifiers from these allow-lists. Return the JSON object only.",
-        "operators: " + ", ".join(sorted(packs.operators)),
-        "materials: " + ", ".join(materials),
-        "parameter names: n_pairs, d_H_nm, d_L_nm, relative_density, strut_angle_deg, feature_um, thickness_mm, "
-        "cell_period_mm, fraction_a",
+        "operators: " + ", ".join(dom_ops),
+        "materials: " + ", ".join(dom_mats),
+        "parameter names: n_pairs, d_H_nm, d_L_nm, d_layer_0_nm, d_layer_1_nm, d_layer_2_nm, d_layer_3_nm, "
+        "d_layer_4_nm, d_layer_5_nm, d_layer_6_nm, d_layer_7_nm, relative_density, strut_angle_deg, feature_um, "
+        "thickness_mm, cell_period_mm, fraction_a",
     ]
     return fit(lines, CAP_AB_B)
 

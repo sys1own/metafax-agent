@@ -74,10 +74,12 @@ def _planar(
     family: dict[str, Any], lock: InitLock, packs: DataPacks, built: list[tuple[LayerSpec, str]],
     extra_steps: list[tuple[str, int]] = (), domain: str = "OPTICAL", morphology: str | None = None,
 ) -> MetaIR:
-    """`built` lists (layer, operator) from the incident side; integrated coatings and existing layers go below."""
-    coatings = [(x, operator_for(packs, x.material, None)) for x in lock.existing_layers if x.role != "EXISTING"]
+    """`built` lists (layer, operator) from the incident side; CAP layers go on top (deposited last),
+    integrated FUNCTIONAL coatings and EXISTING layers go below."""
+    caps = [(x, operator_for(packs, x.material, None)) for x in lock.existing_layers if x.role == "CAP"]
+    coatings = [(x, operator_for(packs, x.material, None)) for x in lock.existing_layers if x.role not in ("EXISTING", "CAP")]
     existing = [x for x in lock.existing_layers if x.role == "EXISTING"]
-    deposited = built + coatings
+    deposited = caps + built + coatings
     layers = tuple([x for x, _ in deposited] + existing)
     items = [(op, f"layer_{i}", i) for i, (_, op) in reversed(list(enumerate(deposited)))]
     items += [(op, f"layer_{i}", None) for op, i in extra_steps]
@@ -331,6 +333,25 @@ def _insert(ir: MetaIR, op: ProcessOperatorSpec, packs: DataPacks) -> MetaIR:
     raise SchemaFriction(f"{op.operator_id} has no valid insertion point in this process")
 
 
+def cap_thickness_tunable(lock: InitLock) -> bool:
+    return any(d.startswith("polymer_cap_thickness_nm=tunable") for d in lock.defaults_applied)
+
+
+def tunable_layer_indices(ir: MetaIR, lock: InitLock) -> list[int]:
+    """Indices of optical layers whose individual thickness may be tuned."""
+    if ir.physics_domain not in ("OPTICAL", "RF_THZ"):
+        return []
+    locked_coat_mats = {y.material for y in lock.existing_layers if y.role != "CAP"}
+    allow_cap = cap_thickness_tunable(lock)
+    out: list[int] = []
+    for i, lay in enumerate(ir.layers):
+        if lay.role == "CAP" and allow_cap:
+            out.append(i)
+        elif lay.role == "FUNCTIONAL" and lay.material not in locked_coat_mats:
+            out.append(i)
+    return out
+
+
 def tunable_parameters(ir: MetaIR, lock: InitLock) -> dict[str, float]:
     """Current value of every parameter a probe may move (locked quantities are absent)."""
     out: dict[str, float] = {}
@@ -343,6 +364,11 @@ def tunable_parameters(ir: MetaIR, lock: InitLock) -> dict[str, float]:
         if lock.n_pairs is None and (even_bragg or odd_bragg):
             out["n_pairs"] = (len(built) + 1) // 2
         out["d_H_nm"], out["d_L_nm"] = built[0].thickness_nm, built[1].thickness_nm
+        # Expose per-layer thickness keys for non-periodic multilayer stacks (up to 8 independently tunable layers).
+        layer_idxs = tunable_layer_indices(ir, lock)
+        if len(layer_idxs) <= 8:
+            for i in layer_idxs:
+                out[f"d_layer_{i}_nm"] = ir.layers[i].thickness_nm
     if ir.lattice is not None:
         if lock.relative_density is None:
             out["relative_density"] = ir.lattice.relative_density
@@ -382,19 +408,25 @@ def _set_pairs(ir: MetaIR, lock: InitLock, pairs: int) -> MetaIR:
 
 
 def _tune(ir: MetaIR, lock: InitLock, deltas: dict[str, float]) -> MetaIR:
-    current = tunable_parameters(ir, lock)
-    unknown = sorted(set(deltas) - set(current))
-    if unknown:
-        raise SchemaFriction(f"parameters not tunable here: {unknown}; tunable: {sorted(current)}")
     out = ir
-    for name, delta in sorted(deltas.items()):
-        value = tunable_parameters(out, lock)[name] + delta
+    # Apply n_pairs first so subsequent per-layer thickness deltas can address newly added layers cleanly.
+    ordered = sorted(deltas.items(), key=lambda kv: (kv[0] != "n_pairs", kv[0]))
+    for name, delta in ordered:
+        current = tunable_parameters(out, lock)
+        if name not in current:
+            raise SchemaFriction(f"parameters not tunable here: [{name!r}]; tunable: {sorted(current)}")
+        value = current[name] + delta
         if value <= 0:
             raise SchemaFriction(f"{name} would become non-positive")
         if name == "n_pairs":
             if abs(delta - round(delta)) > 1e-9:
                 raise SchemaFriction("n_pairs changes by whole pairs")
             out = _set_pairs(out, lock, int(round(value)))
+        elif name.startswith("d_layer_") and name.endswith("_nm"):
+            idx = int(name[len("d_layer_"):-len("_nm")])
+            layers = [LayerSpec.model_validate({**x.model_dump(), "thickness_nm": value}) if i == idx else x
+                      for i, x in enumerate(out.layers)]
+            out = _with(out, layers=layers)
         elif name in ("d_H_nm", "d_L_nm"):
             built = [x for x in out.layers if x.role == "FUNCTIONAL" and x.material not in {y.material for y in lock.existing_layers}]
             material = built[0 if name == "d_H_nm" else 1].material

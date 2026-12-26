@@ -41,7 +41,7 @@ class LayerSpec(Frozen):
     material: str
     thickness_nm: float = Field(gt=0)
     tol_nm: float = Field(default=0.0, ge=0)
-    role: Literal["FUNCTIONAL", "EXISTING", "SACRIFICIAL", "PASSIVATION", "MIRROR"] = "FUNCTIONAL"
+    role: Literal["FUNCTIONAL", "EXISTING", "SACRIFICIAL", "PASSIVATION", "MIRROR", "CAP"] = "FUNCTIONAL"
 
 
 class LatticeSpec(Frozen):

@@ -37,6 +37,10 @@ def certified_tolerances(ir: MetaIR, lock: InitLock, packs: DataPacks) -> dict[s
             if name in out and len(built) > offset:
                 material = ir.layers[built[offset]].material
                 out[name] = min(tols[i] for i in built if ir.layers[i].material == material)
+        for i, tol in enumerate(tols):
+            key = f"d_layer_{i}_nm"
+            if key in out:
+                out[key] = tol
         if "thickness_mm" in out:
             out["thickness_mm"] = tols[0] / 1e6
     if ir.lattice is not None:

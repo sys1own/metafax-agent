@@ -114,7 +114,7 @@ class LocalProbeProposal(Frozen):
     edit_operation: EditOperation
     new_operator_ids: tuple[str, ...] = Field(default=(), max_length=2)
     material_substitutions: dict[str, str] = Field(default_factory=dict, max_length=1)
-    parameter_deltas: dict[str, float] = Field(default_factory=dict, max_length=3)
+    parameter_deltas: dict[str, float] = Field(default_factory=dict, max_length=10)
     order_swap_pair: tuple[str, str] | None = None
     expected_gap_axis_closed: GapType
     falsifiable_prediction: str = Field(max_length=240)

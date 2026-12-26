@@ -53,7 +53,10 @@ class Provider(Protocol):
 
     def propose(self, request: ProbeRequest) -> ProbeResponse: ...
 
-    def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse: ...
+    def repair(
+        self, request: ProbeRequest, bad: str, error: str, *, attempt: int = 1,
+        history: list[tuple[str, str]] | None = None,
+    ) -> ProbeResponse: ...
 
 
 def common_prefix(a: str, b: str) -> int:
@@ -159,7 +162,10 @@ class ScriptedProvider:
         self._book(usages, request)
         return ProbeResponse(prose, raw, usages)
 
-    def repair(self, request: ProbeRequest, bad: str, error: str) -> ProbeResponse:
+    def repair(
+        self, request: ProbeRequest, bad: str, error: str, *, attempt: int = 1,
+        history: list[tuple[str, str]] | None = None,
+    ) -> ProbeResponse:
         raw = json.dumps(self._choose(request), sort_keys=True)
         usages = (self._price("deepseek-flash", request.system_b + bad + error, raw),)
         self._book(usages, request)

@@ -39,13 +39,21 @@ _GAP_OF_CERT = {
 }
 
 
-def _counterexample_still_fails(mep: dict[str, Any], ir: MetaIR, lock: InitLock, packs: DataPacks) -> bool:
-    """Replay the refuting perturbation, clipped to the candidate's own tolerance box, with one forward evaluation."""
+def _counterexample_still_fails(
+    mep: dict[str, Any], ir: MetaIR, lock: InitLock, packs: DataPacks,
+    certificate: RefutationCertificate | None = None,
+) -> bool:
+    """Replay the refuting perturbation, clipped to the candidate's own tolerance box, with one forward evaluation.
+
+    When `certificate` is provided, a continuous geometry edit that reduces the counterexample shortfall by at
+    least 25% is allowed through so meaningful multi-step continuous descent is never blocked, while tiny
+    rescalings and non-improving edits remain caught.
+    """
     if ",".join(x.material for x in ir.layers) != mep["materials"]:
         return False
     if not any(t.name == mep["property"] and t.threshold == mep["threshold"] for t in lock.targets):
         return False
-    target = next(t for t in lock.targets if t.name == mep["property"])
+    target = next(t for t in lock.targets if t.name == mep["property"] and t.threshold == mep["threshold"])
     at = float(mep["at"])
     if lock.band_lo is not None:
         lo, hi = lock.band_lo, lock.band_hi if lock.band_hi is not None else lock.band_lo
@@ -54,29 +62,56 @@ def _counterexample_still_fails(mep: dict[str, Any], ir: MetaIR, lock: InitLock,
     build, nu = (acoustic_stack, 1.0) if ir.physics_domain == "ACOUSTIC" else (optical_stack, 1.0 / at)
     stack = build(ir, lock, packs, at)
     offsets = [float(v) for v in str(mep["offsets_nm"]).split(",")]
+    if len(stack.layers) != len(offsets):
+        return False
     scale = 1e-9 if ir.physics_domain == "ACOUSTIC" else 1.0
     clipped = [max(-layer.h, min(layer.h, o * scale)) for layer, o in zip(stack.layers, offsets)]
     r, t = tmm.oracle_rt(stack, nu, clipped)
     value = {"reflectance": r, "transmittance": t, "absorption": 1.0 - r - t}[target.name]
-    return value < target.threshold if target.comparator == ">=" else value > target.threshold
+    fails = value < target.threshold if target.comparator == ">=" else value > target.threshold
+    if not fails:
+        return False
+    if certificate is not None and hasattr(certificate, "counterexample_value"):
+        prev = float(certificate.counterexample_value)
+        prev_short = (target.threshold - prev) if target.comparator == ">=" else (prev - target.threshold)
+        cur_short = (target.threshold - value) if target.comparator == ">=" else (value - target.threshold)
+        if prev_short > 1e-9 and cur_short < 0.75 * prev_short:
+            # Verify the edit did not merely shift a stopband edge by making the opposite band edge worse.
+            if lock.band_lo is not None and lock.band_hi is not None and lock.band_hi > lock.band_lo:
+                opp = lock.band_hi if abs(at - lock.band_lo) <= abs(at - lock.band_hi) else lock.band_lo
+                opp_nu = 1.0 if ir.physics_domain == "ACOUSTIC" else 1.0 / opp
+                opp_st = build(ir, lock, packs, opp)
+                zero = [0.0] * len(clipped)
+                neg = [-o for o in clipped]
+                opp_shorts = []
+                for off in (zero, clipped, neg):
+                    r2, t2 = tmm.oracle_rt(opp_st, opp_nu, off)
+                    v2 = {"reflectance": r2, "transmittance": t2, "absorption": 1.0 - r2 - t2}[target.name]
+                    opp_shorts.append((target.threshold - v2) if target.comparator == ">=" else (v2 - target.threshold))
+                if max(opp_shorts) >= prev_short - 1e-9:
+                    return True
+            return False
+    return True
 
 
 def _dominated_at_point(cert: RefutationCertificate, ir: MetaIR, lock: InitLock, packs: DataPacks) -> bool:
     """A re-shaped stack that the same perturbation breaks at least as badly: a counterexample of its own.
 
     One forward evaluation of the candidate itself inside its own tolerance box, so it can never reject a design
-    that certifies; a design that does better than the recorded value at this point is still worth checking.
+    that certifies; adding layers or meaningfully improving on the recorded counterexample is allowed through.
     """
     mep = cert.mep
     target = next((t for t in lock.targets if t.name == mep["property"] and t.threshold == mep["threshold"]), None)
     if target is None or not ir.layers or lock.band_lo is None or ir.physics_domain not in ("OPTICAL", "ACOUSTIC"):
+        return False
+    offsets = [float(v) for v in str(mep["offsets_nm"]).split(",")]
+    if len(ir.layers) > len(offsets):
         return False
     at, hi = float(mep["at"]), lock.band_hi if lock.band_hi is not None else lock.band_lo
     if not (lock.band_lo - 1e-9 <= at <= hi + 1e-9):
         return False
     build, nu = (acoustic_stack, 1.0) if ir.physics_domain == "ACOUSTIC" else (optical_stack, 1.0 / at)
     stack = build(ir, lock, packs, at)
-    offsets = [float(v) for v in str(mep["offsets_nm"]).split(",")]
     scale = 1e-9 if ir.physics_domain == "ACOUSTIC" else 1.0
     moved = [max(-x.h, min(x.h, offsets[i % len(offsets)] * scale)) for i, x in enumerate(stack.layers)]
     r, t = tmm.oracle_rt(stack, nu, moved)
@@ -156,7 +191,7 @@ def rule_matches(
                    and (c.required >= mep["required"] if kind == "overhang" else c.required <= mep["required"])
                    for c in find_conflicts(ir, packs, process_t_max_k=lock.process_t_max_k))
     if kind == "tolerance" and "offsets_nm" in mep:
-        return _counterexample_still_fails(mep, ir, lock, packs) or (
+        return _counterexample_still_fails(mep, ir, lock, packs, certificate) or (
             certificate is not None and _dominated_at_point(certificate, ir, lock, packs))
     if kind in ("bound", "regime"):
         return mep.get("architecture") == architecture_digest(ir) or (

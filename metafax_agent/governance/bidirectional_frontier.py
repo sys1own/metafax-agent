@@ -232,6 +232,8 @@ def _domain_entries(lock: InitLock, packs: DataPacks) -> list[dict[str, Any]]:
         wanted |= {"transmittance", "reflectance"}
     entries = [d for d in packs.dags if d["physics_domain"] == lock.physics_domain and d["property_name"] in wanted]
     if lock.physics_domain == "OPTICAL" and is_ar:
+        if lock.stack_materials and "Al" not in lock.stack_materials:
+            entries = [d for d in entries if d["template"]["kind"] != "airgap_al"]
         entries.sort(key=lambda d: (d["template"]["kind"] != "antireflection", d["family_id"]))
     return entries
 

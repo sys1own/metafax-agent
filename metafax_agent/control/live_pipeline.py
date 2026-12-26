@@ -357,6 +357,8 @@ class SearchEngine:
             raise ConfigError(f"no reference family covers this {self.lock.physics_domain.lower()} target")
         open_d = [b.distance for b in self.branches.values() if b.status != "PRUNED_SUBSPACE"]
         self.progress = ProgressLedger(min(open_d or [b.distance for b in self.branches.values()]))
+        for family, branch in self.branches.items():
+            self.progress.seed_family(family, branch.distance)
         for family, volume in refutations:
             self.progress.update(0, self.progress.best, refutation=(family, volume))
         for family, branch in self.branches.items():
@@ -514,6 +516,7 @@ class SearchEngine:
 
     def _proposal_candidate(self, request: ProbeRequest, raw: str, family: str) -> tuple[MetaIR | None, str, dict | None]:
         branch = self.branches[family]
+        history: list[tuple[str, str]] = []
         for attempt in range(modes.MAX_REPAIR + 1):
             try:
                 proposal = feedback.validate_proposal(raw, {request.target_id: family}, self.lock, self.packs, branch.ir)
@@ -522,10 +525,13 @@ class SearchEngine:
             except (SchemaFriction, ValidationError) as exc:
                 error = str(exc)[:300]
                 self.schema_frictions += 1
+                history.append((raw, error))
                 if attempt == modes.MAX_REPAIR:
                     return None, error, None
                 self.say(f"cycle {self.cycle}: malformed probe, micro-repair ({error})")
                 try:
+                    raw = self.provider.repair(request, raw, error, attempt=attempt + 1, history=history).raw_proposal
+                except TypeError:
                     raw = self.provider.repair(request, raw, error).raw_proposal
                 except (BudgetExhausted, ProviderError):
                     return None, error, None
@@ -536,12 +542,6 @@ class SearchEngine:
         branch.visits += 1
         branch.probe_attempts += 1
         candidate, error, proposal = self._proposal_candidate(request, raw, family)
-        if candidate is not None:
-            try:
-                self.evaluate(candidate)
-            except (ConfigError, ValueError, KeyError, ArithmeticError) as exc:
-                candidate, error = None, str(exc)[:300]
-                self.schema_frictions += 1
         entry: dict[str, Any] = {"cycle": self.cycle, "mode": self.meta.mode, "family_id": family,
                                  "proposal": proposal, "prefix_blake3": self.compiler.prefix_blake3}
         certified = duplicate = False
@@ -550,53 +550,65 @@ class SearchEngine:
         if candidate is None:
             zero, self.note = "SCHEMA_REPAIR", error
             branch.stale_probes += 1
+        elif candidate.seal() == branch.ir.seal():
+            zero, duplicate = "RUNG0_DUPLICATE", True
+            self.note = (f"no-op edit: {self._summary(candidate)} is identical to the current design; "
+                         "choose a different operator, material, or non-zero parameter delta.")
+            branch.stale_probes += 1
         elif (match := self.ledger.screen(candidate, base=branch.ir)) is not None:
             zero, duplicate = "RUNG0_DUPLICATE", True
             self.note = self._repeat_note(family, candidate, match)
             branch.stale_probes += 1
         else:
-            self.note = ""
-            ev = self.evaluate(candidate)
-            self.ledger.remember(candidate)
-            self._remember_tried(family, candidate, ev)
-            self._learn(candidate)
-            route = feedback.route(ev)
-            entry["distance"] = ev.distance
-            if route == "CERTIFIED":
-                certified = True
-                branch.ir, branch.status, branch.distance, branch.breakdown = candidate, "CERTIFIED", 0.0, ev.breakdown
-                branch.tol_margin, branch.stale_probes = ev.physics.tol_margin_rel, 0
-                branch.depth += 1
-            elif route == "PATH_B":
-                if ev.distance < branch.distance - 1e-12:
-                    branch.ir, branch.distance, branch.breakdown = candidate, ev.distance, ev.breakdown
+            try:
+                ev = self.evaluate(candidate)
+            except (ConfigError, ValueError, KeyError, ArithmeticError) as exc:
+                zero, self.note = "SCHEMA_REPAIR", str(exc)[:300]
+                self.schema_frictions += 1
+                branch.stale_probes += 1
+                ev = None
+            if ev is not None:
+                self.note = ""
+                self.ledger.remember(candidate)
+                self._remember_tried(family, candidate, ev)
+                self._learn(candidate)
+                route = feedback.route(ev)
+                entry["distance"] = ev.distance
+                if route == "CERTIFIED":
+                    certified = True
+                    branch.ir, branch.status, branch.distance, branch.breakdown = candidate, "CERTIFIED", 0.0, ev.breakdown
                     branch.tol_margin, branch.stale_probes = ev.physics.tol_margin_rel, 0
                     branch.depth += 1
-                    self.note = ("process/gap improved but the physics enclosure is still inconclusive; "
-                                 "tighten margin or tune parameters")
+                elif route == "PATH_B":
+                    if ev.distance < branch.distance - 1e-12:
+                        branch.ir, branch.distance, branch.breakdown = candidate, ev.distance, ev.breakdown
+                        branch.tol_margin, branch.stale_probes = ev.physics.tol_margin_rel, 0
+                        branch.depth += 1
+                        self.note = ("process/gap improved but the physics enclosure is still inconclusive; "
+                                     "tighten margin or tune parameters")
+                    else:
+                        zero = "INCONCLUSIVE"
+                        self.note = "the enclosure was inconclusive for that edit; no constraint was recorded"
+                        branch.stale_probes += 1
                 else:
-                    zero = "INCONCLUSIVE"
-                    self.note = "the enclosure was inconclusive for that edit; no constraint was recorded"
-                    branch.stale_probes += 1
-            else:
-                for cert in (ev.physics.certificate, ev.process.certificate):
-                    volume = self._refute(candidate, cert, False)
-                    if volume is not None:
-                        refutation = (family, volume)
-                if ev.distance < branch.distance - 1e-12:
-                    branch.ir, branch.distance, branch.breakdown = candidate, ev.distance, ev.breakdown
-                    branch.tol_margin, branch.stale_probes = ev.physics.tol_margin_rel, 0
-                    branch.depth += 1
-                else:
-                    branch.stale_probes += 1
-                    self.note = f"that edit did not shrink the gap (d={ev.distance:.4f})"
+                    for cert in (ev.physics.certificate, ev.process.certificate):
+                        volume = self._refute(candidate, cert, False)
+                        if volume is not None:
+                            refutation = (family, volume)
+                    if ev.distance < branch.distance - 1e-12:
+                        branch.ir, branch.distance, branch.breakdown = candidate, ev.distance, ev.breakdown
+                        branch.tol_margin, branch.stale_probes = ev.physics.tol_margin_rel, 0
+                        branch.depth += 1
+                    else:
+                        branch.stale_probes += 1
+                        self.note = f"that edit did not shrink the gap (d={ev.distance:.4f})"
         if branch.status == "ACTIVE_BRIDGE" and branch.stale_probes >= modes.FAMILY_EXHAUSTED_LIMIT:
             branch.status = "EXHAUSTED"
         self._persist_pair(family, self.evaluate(branch.ir))
         distance = min(b.distance for b in self.branches.values() if b.status != "PRUNED_SUBSPACE")
         receipt = self.progress.update(
             self.cycle, distance, certified=certified, hypervolume=self.archive.hypervolume(), refutation=refutation,
-            zero_reason=zero)
+            branch_gap=(family, branch.distance), zero_reason=zero)
         branch.q_value += (receipt.total - branch.q_value) / branch.visits
         self.meta.record(family, receipt.total, duplicate)
         entry.update(zero_reason=zero, delta_p=receipt.total, receipt=receipt.receipt_blake3, note=self.note)
