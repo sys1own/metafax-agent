@@ -192,6 +192,132 @@ impl Claim {
 }
 
 const WAVE_SPLITS: u32 = 3;
+/// Above this many layers the Taylor model is slow and loose, so a lossless stack is proved by `polar_bounds`.
+const DEEP_LAYERS: usize = 24;
+const POLAR_SPLITS: u32 = 10;
+const POLAR_PAD: f64 = 1e-12;
+const PI: f64 = std::f64::consts::PI;
+const TAU: f64 = std::f64::consts::TAU;
+
+/// Real indices, real phases and smooth interfaces: every reflection coefficient is then real.
+pub fn polar_applicable(st: &Stack) -> bool {
+    st.eta0.im == 0.0
+        && st.eta_s.im == 0.0
+        && st.eta0.re > 0.0
+        && st.eta_s.re >= 0.0
+        && st.layers.iter().all(|l| {
+            l.eta.im == 0.0 && l.k.im == 0.0 && l.eta.re > 0.0 && l.k.re > 0.0 && l.sigma == 0.0
+        })
+}
+
+fn wrap(angle: f64) -> f64 {
+    angle - TAU * (angle / TAU + 0.5).floor()
+}
+
+/// Is some `point + 2 pi k` inside [lo, hi]?
+fn holds(lo: f64, hi: f64, point: f64) -> bool {
+    point + TAU * ((lo - point) / TAU).ceil() <= hi
+}
+
+/// Image of the annular sector |z| in [a, b], arg z in mid +- half under w = (r + z) / (1 + r z), real |r| <= 1.
+/// The modulus range is exact. The argument is harmonic on the sector, so its range is reached at the corners and
+/// at the stationary points of the two arcs (it is monotone along the radial edges).
+fn mobius(a: f64, b: f64, mid: f64, half: f64, r: f64) -> (f64, f64, f64, f64) {
+    let s = r.abs();
+    if s < 1e-15 {
+        return (a, b, mid, half);
+    }
+    let full = half >= PI;
+    let (lo, hi) = (mid - half, mid + half);
+    let cmax = if full || holds(lo, hi, 0.0) { 1.0 } else { lo.cos().max(hi.cos()) };
+    let cmin = if full || holds(lo, hi, PI) { -1.0 } else { lo.cos().min(hi.cos()) };
+    let (low, high) = if r >= 0.0 { (r * cmin, r * cmax) } else { (r * cmax, r * cmin) };
+    let square = |rho: f64, rc: f64| {
+        let den = 1.0 + r * r * rho * rho + 2.0 * rho * rc;
+        if den > 0.0 {
+            (r * r + rho * rho + 2.0 * rho * rc) / den
+        } else {
+            1.0
+        }
+    };
+    let mut floor = square(a, low).min(square(b, low));
+    if low < 0.0 {
+        // |w| first falls, then rises, as |z| grows
+        let t = -low;
+        let turn = (1.0 + r * r - ((1.0 + r * r).powi(2) - 4.0 * t * t).max(0.0).sqrt()) / (2.0 * t);
+        if a < turn && turn < b {
+            floor = floor.min(square(turn, low));
+        }
+    }
+    let new_a = (floor.max(0.0).sqrt() - POLAR_PAD).max(0.0);
+    let new_b = (square(a, high).max(square(b, high)).max(0.0).sqrt() + POLAR_PAD).min(1.0);
+
+    let base = if r > 0.0 { 0.0 } else { PI };
+    let psi = wrap(mid - base);
+    let small = b < s; // |z| < |r|: the argument of r + z stays near that of r for every arg z
+    let inside = !full && psi - half > -PI && psi + half < PI; // z cannot point towards -r
+    if !(small || inside || (a > s && !full)) {
+        return (new_a, new_b, 0.0, PI);
+    }
+    let (first, last) = if small && full {
+        (base - PI, base + PI)
+    } else if inside {
+        (psi - half + base, psi + half + base)
+    } else {
+        (lo, hi)
+    };
+    let inside = inside || small;
+    let (mut low_arg, mut high_arg) = (f64::INFINITY, f64::NEG_INFINITY);
+    for rho in [a, b] {
+        let mut angles = vec![first, last];
+        let den = r * (1.0 + rho * rho);
+        let turn = if den != 0.0 { -rho * (1.0 + r * r) / den } else { 2.0 };
+        if (-1.0..=1.0).contains(&turn) {
+            for root in [turn.acos(), -turn.acos()] {
+                let at = root + TAU * ((first - root) / TAU).ceil();
+                if at <= last {
+                    angles.push(at);
+                }
+            }
+        }
+        for theta in angles {
+            let top = if inside {
+                let p = theta - base;
+                base + (rho / s * p.sin()).atan2(1.0 + rho / s * p.cos())
+            } else {
+                theta + (-r / rho * theta.sin()).atan2(1.0 + r / rho * theta.cos())
+            };
+            let arg = top - (r * rho * theta.sin()).atan2(1.0 + r * rho * theta.cos());
+            low_arg = low_arg.min(arg);
+            high_arg = high_arg.max(arg);
+        }
+    }
+    (new_a, new_b, wrap((low_arg + high_arg) / 2.0), (high_arg - low_arg) / 2.0 + POLAR_PAD)
+}
+
+/// Rigorous range of R over the wavenumber interval and the thickness box of a lossless stack.
+/// The input reflection coefficient is carried from the substrate up as modulus and argument intervals. Each layer
+/// thickness enters exactly once, so depth does not compound the dependency error.
+pub fn polar_bounds(st: &Stack, nu_lo: f64, nu_hi: f64) -> (f64, f64) {
+    let mut etas = vec![st.eta0.re];
+    etas.extend(st.layers.iter().map(|l| l.eta.re));
+    etas.push(st.eta_s.re);
+    let n = st.layers.len();
+    let r = (etas[n] - etas[n + 1]) / (etas[n] + etas[n + 1]);
+    let (mut a, mut b) = (r.abs(), r.abs());
+    let (mut mid, mut half) = (if r >= 0.0 { 0.0 } else { PI }, 0.0);
+    for j in (1..=n).rev() {
+        let l = &st.layers[j - 1];
+        let (thin, thick) = (2.0 * l.k.re * (l.d - l.h), 2.0 * l.k.re * (l.d + l.h));
+        // bilinear in (nu, d), so the corners bound it; a box wider than a very thin layer may dip below zero
+        let low = (thin * nu_lo).min(thin * nu_hi);
+        let high = (thick * nu_lo).max(thick * nu_hi);
+        mid = wrap(mid + (low + high) / 2.0);
+        half += (high - low) / 2.0;
+        (a, b, mid, half) = mobius(a, b, mid, half, (etas[j - 1] - etas[j]) / (etas[j - 1] + etas[j]));
+    }
+    (a * a, b * b)
+}
 
 struct Search<'a> {
     st: &'a Stack,
@@ -203,6 +329,45 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    fn prove_polar(&mut self, lo: f64, hi: f64, split: u32) -> bool {
+        self.boxes += 1;
+        if self.boxes > 20_000 {
+            return false;
+        }
+        let (rlo, rhi) = polar_bounds(self.st, lo, hi);
+        let (plo, phi) = if self.claim.prop == Prop::Absorption {
+            (0.0, 0.0)
+        } else {
+            pick(self.claim.prop, (rlo, rhi), (1.0 - rhi, 1.0 - rlo))
+        };
+        let m = self.claim.margin(if self.claim.at_least { plo } else { phi });
+        if m >= 0.0 {
+            self.worst_bound_margin = self.worst_bound_margin.min(m);
+            return true;
+        }
+        if hi > lo && split < POLAR_SPLITS {
+            let mid = (lo + hi) / 2.0;
+            return self.prove_polar(lo, mid, split + 1) && self.prove_polar(mid, hi, split + 1);
+        }
+        false
+    }
+
+    fn proven(&mut self, lo: f64, hi: f64, start: &[(f64, f64)]) -> bool {
+        let lossless = polar_applicable(self.st);
+        if lossless && self.st.layers.len() > DEEP_LAYERS {
+            return self.prove_polar(lo, hi, 0);
+        }
+        let kept = (self.worst_bound_margin, self.depth_used);
+        if self.prove(lo, hi, start, 0, 0) {
+            return true;
+        }
+        if !lossless {
+            return false;
+        }
+        (self.worst_bound_margin, self.depth_used) = kept;
+        self.prove_polar(lo, hi, 0)
+    }
+
     /// `box_` is (center offset, half-width) per layer.
     fn prove(&mut self, lo: f64, hi: f64, box_: &[(f64, f64)], wave: u32, depth: u32) -> bool {
         let mut sub = self.st.clone();
@@ -273,10 +438,30 @@ pub fn certify(st: &Stack, nu_lo: f64, nu_hi: f64, nsub: u32, claim: &Claim, max
             worst_margin = claim.margin(v);
             out.nominal_worst = v;
         }
-        let Some(b) = taylor_bounds(st, nu, 0.0, claim.prop) else { continue };
+        let sens: Vec<f64> = if n > DEEP_LAYERS {
+            // central differences over the tolerance box: the same first-order sensitivities, far cheaper
+            (0..n)
+                .map(|i| {
+                    let h = st.layers[i].h;
+                    if h == 0.0 {
+                        return 0.0;
+                    }
+                    let mut trial = zero.clone();
+                    trial[i] = h;
+                    let up = claim.value(st, nu, &trial).unwrap_or(0.0);
+                    trial[i] = -h;
+                    (up - claim.value(st, nu, &trial).unwrap_or(0.0)) / 2.0
+                })
+                .collect()
+        } else {
+            match taylor_bounds(st, nu, 0.0, claim.prop) {
+                Some(b) => b.sens,
+                None => continue,
+            }
+        };
         let sign = if claim.at_least { -1.0 } else { 1.0 };
         let mut off: Vec<f64> =
-            st.layers.iter().zip(&b.sens).map(|(l, g)| if *g == 0.0 { 0.0 } else { sign * g.signum() * l.h }).collect();
+            st.layers.iter().zip(&sens).map(|(l, g)| if *g == 0.0 { 0.0 } else { sign * g.signum() * l.h }).collect();
         for trial in [off.clone(), zero.clone()] {
             if let Some(val) = claim.value(st, nu, &trial) {
                 if claim.margin(val) < worst_vertex {
@@ -284,7 +469,7 @@ pub fn certify(st: &Stack, nu_lo: f64, nu_hi: f64, nsub: u32, claim: &Claim, max
                     out.ce_nu = nu;
                     out.ce_value = val;
                     out.ce_offsets = trial;
-                    out.sens = b.sens.clone();
+                    out.sens = sens.clone();
                 }
             }
         }
@@ -321,7 +506,7 @@ pub fn certify(st: &Stack, nu_lo: f64, nu_hi: f64, nsub: u32, claim: &Claim, max
     for s in 0..pieces {
         let lo = nu_lo + (nu_hi - nu_lo) * f64::from(s) / f64::from(pieces);
         let hi = nu_lo + (nu_hi - nu_lo) * f64::from(s + 1) / f64::from(pieces);
-        if !search.prove(lo, hi, &start, 0, 0) {
+        if !search.proven(lo, hi, &start) {
             out.status = Status::Inconclusive;
             break;
         }

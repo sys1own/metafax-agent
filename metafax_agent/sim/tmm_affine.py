@@ -16,6 +16,11 @@ from dataclasses import dataclass, replace
 
 WAVE_SPLITS = 3
 MAX_BOXES = 20_000
+DEEP_LAYERS = 24
+"""Above this many layers the Taylor model is slow and loose, so a lossless stack is proved by `polar_bounds`."""
+POLAR_SPLITS = 10
+POLAR_PAD = 1e-12
+TAU = 2 * math.pi
 
 
 @dataclass(frozen=True)
@@ -393,6 +398,112 @@ def oracle_rt(st: Stack, nu: float, offsets: tuple[float, ...] | list[float] = (
     return abs(m[1][0] / m[0][0]) ** 2, abs(1 / m[0][0]) ** 2 * st.t_factor
 
 
+def polar_applicable(st: Stack) -> bool:
+    """Real indices, real phases and smooth interfaces: every reflection coefficient is then real."""
+    eta0, eta_s = complex(st.eta0), complex(st.eta_s)
+    if eta0.imag or eta_s.imag or eta0.real <= 0 or eta_s.real < 0:
+        return False
+    for lay in st.layers:
+        eta, k = complex(lay.eta), complex(lay.k)
+        if eta.imag or k.imag or eta.real <= 0 or k.real <= 0 or lay.sigma:
+            return False
+    return True
+
+
+def _wrap(angle: float) -> float:
+    return angle - TAU * math.floor(angle / TAU + 0.5)
+
+
+def _holds(lo: float, hi: float, point: float) -> bool:
+    """Is some `point + 2 pi k` inside [lo, hi]?"""
+    return point + TAU * math.ceil((lo - point) / TAU) <= hi
+
+
+def _mobius(a: float, b: float, mid: float, half: float, r: float) -> tuple[float, float, float, float]:
+    """Image of the annular sector |z| in [a, b], arg z in mid +- half under w = (r + z) / (1 + r z), real |r| <= 1.
+
+    The modulus range is exact. The argument is harmonic on the sector, so its range is reached at the corners and at
+    the stationary points of the two arcs (it is monotone along the radial edges).
+    """
+    s = abs(r)
+    if s < 1e-15:
+        return a, b, mid, half
+    full = half >= math.pi
+    lo, hi = mid - half, mid + half
+    cmax = 1.0 if full or _holds(lo, hi, 0.0) else max(math.cos(lo), math.cos(hi))
+    cmin = -1.0 if full or _holds(lo, hi, math.pi) else min(math.cos(lo), math.cos(hi))
+    low, high = (r * cmin, r * cmax) if r >= 0 else (r * cmax, r * cmin)
+
+    def square(rho: float, rc: float) -> float:
+        den = 1 + r * r * rho * rho + 2 * rho * rc
+        return (r * r + rho * rho + 2 * rho * rc) / den if den > 0 else 1.0
+
+    values = [square(a, low), square(b, low)]
+    if low < 0:  # |w| first falls, then rises, as |z| grows
+        t = -low
+        turn = (1 + r * r - math.sqrt(max((1 + r * r) ** 2 - 4 * t * t, 0.0))) / (2 * t)
+        if a < turn < b:
+            values.append(square(turn, low))
+    new_a = max(math.sqrt(max(min(values), 0.0)) - POLAR_PAD, 0.0)
+    new_b = min(math.sqrt(max(square(a, high), square(b, high), 0.0)) + POLAR_PAD, 1.0)
+
+    base = 0.0 if r > 0 else math.pi
+    psi = _wrap(mid - base)
+    small = b < s  # |z| < |r|: the argument of r + z stays near that of r for every arg z
+    inside = not full and psi - half > -math.pi and psi + half < math.pi  # z cannot point towards -r
+    if not (small or inside or (a > s and not full)):
+        return new_a, new_b, 0.0, math.pi
+    if small and full:
+        first, last = base - math.pi, base + math.pi
+    elif inside:
+        first, last = psi - half + base, psi + half + base
+    else:
+        first, last = lo, hi
+    inside = inside or small
+    args = []
+    for rho in (a, b):
+        angles = [first, last]
+        den = r * (1 + rho * rho)
+        turn = -rho * (1 + r * r) / den if den != 0 else 2.0
+        if -1 <= turn <= 1:
+            for root in (math.acos(turn), -math.acos(turn)):
+                at = root + TAU * math.ceil((first - root) / TAU)
+                if at <= last:
+                    angles.append(at)
+        for theta in angles:
+            if inside:
+                p = theta - base
+                top = base + math.atan2(rho / s * math.sin(p), 1 + rho / s * math.cos(p))
+            else:
+                top = theta + math.atan2(-r / rho * math.sin(theta), 1 + r / rho * math.cos(theta))
+            args.append(top - math.atan2(r * rho * math.sin(theta), 1 + r * rho * math.cos(theta)))
+    low_arg, high_arg = min(args), max(args)
+    return new_a, new_b, _wrap((low_arg + high_arg) / 2), (high_arg - low_arg) / 2 + POLAR_PAD
+
+
+def polar_bounds(st: Stack, nu_lo: float, nu_hi: float) -> tuple[float, float]:
+    """Rigorous range of R over the wavenumber interval and the thickness box of a lossless stack.
+
+    The input reflection coefficient is carried from the substrate up as modulus and argument intervals. Each layer
+    thickness enters exactly once, so depth does not compound the dependency error.
+    """
+    etas = [complex(st.eta0).real] + [complex(x.eta).real for x in st.layers] + [complex(st.eta_s).real]
+    n = len(st.layers)
+    r = (etas[n] - etas[n + 1]) / (etas[n] + etas[n + 1])
+    a = b = abs(r)
+    mid, half = (0.0 if r >= 0 else math.pi), 0.0
+    for j in range(n, 0, -1):
+        lay = st.layers[j - 1]
+        k = complex(lay.k).real
+        thin, thick = 2 * k * (lay.d - lay.h), 2 * k * (lay.d + lay.h)
+        # bilinear in (nu, d), so the corners bound it; a box wider than a very thin layer may dip below zero
+        low, high = min(thin * nu_lo, thin * nu_hi), max(thick * nu_lo, thick * nu_hi)
+        mid = _wrap(mid + (low + high) / 2)
+        half += (high - low) / 2
+        a, b, mid, half = _mobius(a, b, mid, half, (etas[j - 1] - etas[j]) / (etas[j - 1] + etas[j]))
+    return a * a, b * b
+
+
 @dataclass(frozen=True)
 class Bounds:
     r: tuple[float, float]
@@ -454,6 +565,8 @@ def certify(
         return r if prop == "R" else t if prop == "T" else 1 - r - t
 
     ce_nu, ce_value, ce_off, ce_sens = nu_lo, math.nan, list(zero), list(zero)
+    lossless = polar_applicable(st)
+    deep = n > DEEP_LAYERS
     nominal_worst, worst_nom_m, worst_m = math.inf, math.inf, math.inf
     samples = 4 * max(nsub, 1) if nu_hi > nu_lo else 0
     for s in range(samples + 1):
@@ -461,16 +574,28 @@ def certify(
         v = value(nu, zero)
         if margin(v) < worst_nom_m:
             worst_nom_m, nominal_worst = margin(v), v
-        try:
-            b = enclose(Taylor, st, nu, 0.0, prop)
-        except Straddle:
-            continue
+        if deep:  # central differences over the tolerance box: the same first-order sensitivities, far cheaper
+            sens = []
+            for i, lay in enumerate(st.layers):
+                trial = list(zero)
+                if lay.h == 0:
+                    sens.append(0.0)
+                    continue
+                trial[i] = lay.h
+                up = value(nu, trial)
+                trial[i] = -lay.h
+                sens.append((up - value(nu, trial)) / 2)
+        else:
+            try:
+                sens = enclose(Taylor, st, nu, 0.0, prop).sens
+            except Straddle:
+                continue
         sign = -1.0 if at_least else 1.0
-        off = [0.0 if g == 0 else sign * math.copysign(1.0, g) * lay.h for lay, g in zip(st.layers, b.sens)]
+        off = [0.0 if g == 0 else sign * math.copysign(1.0, g) * lay.h for lay, g in zip(st.layers, sens)]
         for trial in (list(off), list(zero)):
             val = value(nu, trial)
             if margin(val) < worst_m:
-                worst_m, ce_nu, ce_value, ce_off, ce_sens = margin(val), nu, val, trial, list(b.sens)
+                worst_m, ce_nu, ce_value, ce_off, ce_sens = margin(val), nu, val, trial, list(sens)
         if margin(ce_value) < 0.05:
             for i in range(n):
                 if st.layers[i].h == 0:
@@ -520,13 +645,40 @@ def certify(
                 return False
         return True
 
+    def prove_polar(lo: float, hi: float, split: int) -> bool:
+        stats["boxes"] += 1
+        if stats["boxes"] > MAX_BOXES:
+            return False
+        rlo, rhi = polar_bounds(st, lo, hi)
+        r, t = (rlo, rhi), (1 - rhi, 1 - rlo)
+        plo, phi = clip_property(prop, Bounds(r, t, [])) if prop != "A" else (0.0, 0.0)
+        m = margin(plo if at_least else phi)
+        if m >= 0:
+            stats["margin"] = min(stats["margin"], m)
+            return True
+        if hi > lo and split < POLAR_SPLITS:
+            mid = (lo + hi) / 2
+            return prove_polar(lo, mid, split + 1) and prove_polar(mid, hi, split + 1)
+        return False
+
+    def proven(lo: float, hi: float) -> bool:
+        if lossless and deep:
+            return prove_polar(lo, hi, 0)
+        kept = stats["margin"], stats["depth"]
+        if prove(lo, hi, start, 0, 0):
+            return True
+        if not lossless:
+            return False
+        stats["margin"], stats["depth"] = kept
+        return prove_polar(lo, hi, 0)
+
     start = [(0.0, lay.h) for lay in st.layers]
     pieces = max(nsub, 1) if nu_hi > nu_lo else 1
     status = "CERTIFIED"
     for s in range(pieces):
         lo = nu_lo + (nu_hi - nu_lo) * s / pieces
         hi = nu_lo + (nu_hi - nu_lo) * (s + 1) / pieces
-        if not prove(lo, hi, start, 0, 0):
+        if not proven(lo, hi):
             status = "INCONCLUSIVE"
             break
     bound = math.nan

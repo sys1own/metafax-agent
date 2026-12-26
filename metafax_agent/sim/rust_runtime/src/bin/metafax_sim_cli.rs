@@ -76,6 +76,15 @@ fn handle(line: &str) -> Result<String, String> {
                 }
             }
         }
+        "POL" => {
+            let st = t.stack()?;
+            let (lo, hi) = (t.f()?, t.f()?);
+            if !smatrix::polar_applicable(&st) {
+                return Ok("LOSSY".into());
+            }
+            let (r_lo, r_hi) = smatrix::polar_bounds(&st, lo, hi);
+            Ok(join(&[r_lo, r_hi]))
+        }
         "CERT" => {
             let st = t.stack()?;
             let (lo, hi, nsub) = (t.f()?, t.f()?, t.u()?);
